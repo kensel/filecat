@@ -413,17 +413,12 @@ Everything does for one PC (e.g. `eve*.exe` on all NAS shares at once).
   JSONL), a page plus a "more" flag instead of a total, the elapsed time shown,
   behind the login when `login_required_for_view` is set. Tests run on memory,
   SQLite and both JSONL backends, and on the server backends when their DSNs are
-  set. Not done yet:
-  - the `name_lc` column and index (and its migration) and the trigram index, so
-    that `eve*` and `*setup*` stop being a scan of every record: today a search
-    reads the whole catalog unless another filter narrows it;
-  - the in-memory name table of `filecat server` kept current from scan deltas;
+  set. The indexes came with the v0.2.5 scope below. Left for later:
+  - the in-memory name table of `filecat server` kept current from scan deltas
+    (v0.2.6);
   - searching archive members, and ranking (results are
     sorted by name, size, date, kind or path);
-  - regular expressions, `dm:`-style relative dates and `content:`;
-  - case folding beyond ASCII on SQLite (`LIKE`), and a test run of the SQL
-    Server, MySQL, PostgreSQL and MongoDB paths in CI (they are only exercised
-    with `FILECAT_TEST_*` DSNs).
+  - regular expressions, `dm:`-style relative dates and `content:`.
 - `[REDACTED]` and rollup members never appear in results; a rolled-up folder
   is found by its own name only.
 - Permissions: one password sees every host's names. Per-user filtering waits

@@ -954,7 +954,8 @@ def make_handler(catalog: Catalog, page: bytes) -> type[BaseHTTPRequestHandler]:
         def _export(self, params: dict[str, str]) -> None:
             """GET /api/search/export?format=csv|jsonl&<the /api/search parameters>: every match,
             written as it is read (no Content-Length: the connection closes at the end), at most
-            catalog.export_max_rows() records. X-Filecat-Truncated: 1 when more matched."""
+            catalog.export_max_rows() records. X-Filecat-Truncated: 1 when more matched. When the
+            catalog fails midway the last line says so: the 200 is already out."""
             fmt = (params.get("format") or "csv").lower()
             try:
                 if fmt not in ("csv", "jsonl"):
@@ -979,14 +980,13 @@ def make_handler(catalog: Catalog, page: bytes) -> type[BaseHTTPRequestHandler]:
                 self.send_header("X-Filecat-Truncated", "1")
             self.end_headers()
             cols = search_saved.EXPORT_COLUMNS
+            buf = io.StringIO()
+            writer = csv.writer(buf, lineterminator="\r\n")
+            pending = 0
             try:
                 if fmt == "csv":
                     self.wfile.write(b"\xef\xbb\xbf")
-                buf = io.StringIO()
-                writer = csv.writer(buf, lineterminator="\r\n")
-                if fmt == "csv":
                     writer.writerow(cols)
-                pending = 0
                 rows = iter(()) if empty else search_saved.export_rows(catalog.call, q, cap)
                 for row in rows:
                     if fmt == "csv":
@@ -1004,8 +1004,16 @@ def make_handler(catalog: Catalog, page: bytes) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(buf.getvalue().encode("utf-8"))
             except (BrokenPipeError, ConnectionError):
                 pass                                    # the client went away
-            except Exception as exc:                    # the headers are out: end the stream and log it
+            except Exception as exc:                    # the headers are out: say it in the file, and log it
                 log.warning("search export failed: %s: %s", type(exc).__name__, exc)
+                if fmt == "csv":
+                    writer.writerow(["filecat: export incomplete, the catalog failed"])
+                else:
+                    buf.write(json.dumps({"error": "export incomplete, the catalog failed"}) + "\n")
+                try:
+                    self.wfile.write(buf.getvalue().encode("utf-8", "replace"))
+                except ConnectionError:
+                    pass
 
         def do_GET(self) -> None:
             url = urlsplit(self.path)

@@ -214,9 +214,12 @@ x86_64 and aarch64 agents behave as 0.2.2. Update `filecat` too: its health chec
 after an agent has been down for hours, and `storage collect --measure-shares` no longer fails
 every share that takes over 5 s to sum.
 
-**To 0.2.5**: the agent is unchanged (same protocol, allowlist and deny list hashes); updating it
-is optional. Update `filecat`, then run `filecat search reindex` once against a large catalog to
-fill the name index (searches stay correct, but slow, until it has run).
+**To 0.2.5**: the agent behaves exactly as 0.2.3 and 0.2.4 (same protocol, allowlist and deny list
+hashes), so updating from those is optional; from an older agent, see "To 0.2.3". Update `filecat`
+on every machine that writes to the catalog, then run `filecat search reindex` once on any catalog
+made before 0.2.5 to fill the name index (on a large one it also builds it). Searches stay correct,
+but slow, until it has run. An older `filecat` that scans into the catalog afterwards stores records
+without the indexed name, and a running viewer can miss them: update it, then run the reindex again.
 
 ## 9. Scheduled work: `filecat server`
 

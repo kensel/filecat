@@ -230,7 +230,6 @@ class PostgresBackend(Backend):
             cur.execute(_SCHEMA)
         self.conn.commit()
         self._migrate()
-        self._names_ready = False
         self._buffer: list[Document] = []
         self._last_flush = time.monotonic()
 
@@ -241,14 +240,21 @@ class PostgresBackend(Backend):
         predicate until no row lacks one. The trigram index (pg_trgm, for `%setup%`) needs
         the extension; without the privilege it is skipped with a warning."""
         with self.conn.cursor() as cur:
-            cur.execute("ALTER TABLE files ADD COLUMN IF NOT EXISTS name_lc TEXT")
+            # look first: ALTER takes an ACCESS EXCLUSIVE lock even when the column is there, and
+            # would queue behind any open read of files, with every later query behind it
+            cur.execute("SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('files') "
+                        "AND attname = 'name_lc' AND NOT attisdropped")
+            if cur.fetchone() is None:
+                cur.execute("ALTER TABLE files ADD COLUMN IF NOT EXISTS name_lc TEXT")
             cur.execute("INSERT INTO meta (key, value) VALUES ('schema_version', %s) "
                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (str(SCHEMA_VERSION),))
         self.conn.commit()
+        if self._has_index("idx_files_name_lc"):
+            return          # a missing trigram index is reindex_names()' to retry, not every connect's
         n = self._files_estimate()
         if n <= INDEX_AT_CONNECT_MAX_ROWS:
             self._name_indexes()
-        elif not self._has_name_index():
+        else:
             log.warning("files.name_lc has no index yet (%s rows): run `filecat search reindex` "
                         "to fill it and build the index; name searches scan until then", n)
 
@@ -263,9 +269,9 @@ class PostgresBackend(Backend):
         self.conn.commit()
         return n
 
-    def _has_name_index(self) -> bool:
+    def _has_index(self, name: str) -> bool:
         with self.conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM pg_indexes WHERE tablename = 'files' AND indexname = 'idx_files_name_lc'")
+            cur.execute("SELECT 1 WHERE to_regclass(%s) IS NOT NULL", (name,))
             found = cur.fetchone() is not None
         self.conn.commit()
         return found
@@ -274,10 +280,13 @@ class PostgresBackend(Backend):
         """The name_lc indexes (idempotent): the btree for prefixes and, where pg_trgm can be
         had, the trigram index for substrings."""
         say = say or (lambda text: None)
-        say("building index idx_files_name_lc")
-        with self.conn.cursor() as cur:
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_files_name_lc ON files(name_lc text_pattern_ops)")
-        self.conn.commit()
+        if not self._has_index("idx_files_name_lc"):
+            say("building index idx_files_name_lc")
+            with self.conn.cursor() as cur:
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_files_name_lc ON files(name_lc text_pattern_ops)")
+            self.conn.commit()
+        if self._has_index("idx_files_name_trgm"):
+            return
         try:
             say("building index idx_files_name_trgm (trigram; slow on a large catalog)")
             with self.conn.cursor() as cur:
@@ -290,14 +299,12 @@ class PostgresBackend(Backend):
             log.warning("no trigram index on files.name_lc (%s); substring name searches "
                         "will scan the table", str(exc).strip().splitlines()[0])
 
-    def _name_lc_ready(self) -> bool:
-        """True once every row has a name_lc (cached: a put always fills it)."""
-        if not self._names_ready:
-            with self.conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM files WHERE name_lc IS NULL LIMIT 1")
-                self._names_ready = cur.fetchone() is None
-            self.conn.commit()
-        return self._names_ready
+    def _names_unfilled(self) -> bool:
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM files WHERE name_lc IS NULL LIMIT 1")
+            found = cur.fetchone() is not None
+        self.conn.commit()
+        return found
 
     def reindex_names(self, progress: Callable[[int], None] | None = None, batch: int = 5000,
                       say: Callable[[str], None] | None = None) -> int:
@@ -320,7 +327,7 @@ class PostgresBackend(Backend):
             done += len(todo)
             if progress:
                 progress(done)
-        self._names_ready = True
+        self._names_checked = None
         self._name_indexes(say)
         return done
 

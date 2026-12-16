@@ -602,7 +602,8 @@ has these views:
     match, not just the page (host, root, path, name, ext, size, mtime, kind,
     sha256), streamed, at most `[server] search_export_max_rows` rows (default
     1,000,000; a cut-short export has the `X-Filecat-Truncated: 1` header and,
-    in JSONL, a final `{"truncated": true}` line). CSV cells that would start a
+    in JSONL, a final `{"truncated": true}` line; if the catalog fails midway, the
+    last line of either format says the export is incomplete). CSV cells that would start a
     spreadsheet formula get a leading `'`. `[REDACTED]` rollups are left out.
     `GET /api/search/export?format=csv|jsonl&q=...`.
 
