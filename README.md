@@ -642,6 +642,32 @@ the `openssl` command; see [docs/agent-server.md](docs/agent-server.md#tls).
 names = ["filecat.lan"]          # extra names in the certificate
 ```
 
+### Viewer password
+
+Under `filecat server --serve`, the viewer's actions ("Run now", Scan and Remove on the Roots page,
+and saving or deleting a saved search) need a login. The password is set as a hash in the
+`[server]` table of filecat.toml, never as the password itself:
+
+```
+filecat server set-password                          # prints the line for [server]
+filecat server set-password --write                  # writes it into filecat.toml
+filecat --config D:\filecat\filecat.toml server set-password --write
+```
+
+It asks for the password twice, without echo, and wants at least 12 characters. Without
+`--write` it prints `control_password_hash = "scrypt$..."` to paste into `[server]`. With
+`--write` it puts that line into filecat.toml itself, replacing one that is already there; if
+filecat cannot find the file, name it with `--config`, which goes before `server`. To keep the
+hash out of the file, write `control_password_hash = "${FILECAT_SERVER_PASSWORD_HASH}"` and set
+that environment variable to the hash (the command prints both lines).
+
+The value is a one-way scrypt hash: a forgotten password cannot be read back from it, only
+replaced by running `set-password` again. `filecat server` reads the hash when it starts, so
+restart it after a change. Sessions are kept in memory, so the restart logs everyone out.
+Without a hash, "Run now", Scan and Remove stay disabled. `login_required_for_view = true` in
+`[server]` makes the whole viewer need the login. Sessions, rate limits and the CSRF checks are in
+[docs/agent-server.md](docs/agent-server.md#run-now-and-the-login-it-needs), section 7.
+
 ## Import and enrich
 
 `filecat import` loads listings made elsewhere and records them under the same
