@@ -121,7 +121,7 @@ connections on each agent. Labels and counters only: no path is ever in the log 
 
 ```sh
 /usr/local/filecat-agent/filecat-agent
-# filecat-agent 0.2.6 listening on 0.0.0.0:9876
+# filecat-agent 0.2.7 listening on 0.0.0.0:9876
 # cert_sha256 a436cafae7aa...
 # generated a new certificate: /usr/local/filecat-agent/filecat-agent.crt; paste cert_sha256 into filecat.toml
 # allowed_roots (default) /volume*:/proc:...
@@ -225,6 +225,14 @@ without the indexed name, and a running viewer can miss them: update it, then ru
 list hashes), so updating it is optional. The changes are in `filecat` itself (`dupes --images`
 and `--disk`, `enrich` giving up on unreachable servers); disk images probed before 0.2.6 have
 no disk or partition GUIDs until `filecat enrich --what probe --force --kind disk` runs.
+
+**To 0.2.7**: same protocol, allowlist and deny list hashes. Update the agent on every host that
+mounts another machine's share (NFS, SMB, a remote fuse mount) inside a scanned folder: 0.2.7
+answers `list_dir` with `mounts: true` by reporting such a folder as a `mount`, so the scan records
+it once instead of walking the other machine's files; an older agent walks it like a folder (a
+`[[mounts]]` entry in filecat.toml stops that). Hosts with no such mounts may stay on 0.2.3 to
+0.2.6. Update `filecat` too: SMB scans then record file IDs, and `dupes` tells hard links from
+copies (records scanned before 0.2.7 over SMB have no file ID until a `--force` rescan).
 
 ## 9. Scheduled work: `filecat server`
 

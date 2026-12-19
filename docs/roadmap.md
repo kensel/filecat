@@ -476,7 +476,7 @@ Everything does for one PC (e.g. `eve*.exe` on all NAS shares at once).
 - Moved to v0.2.7: the in-memory name table of `filecat server` (fast
   substring on every backend).
 
-## v0.2.7: mounted shares and hard links
+## v0.2.7: mounted shares and hard links (done)
 
 - [x] **Network mounts inside a share**: an agent `list_dir` with `mounts: true`
   reports a child directory on another `dev` mounted as nfs, nfs4, cifs, smb3,
@@ -498,6 +498,8 @@ Everything does for one PC (e.g. `eve*.exe` on all NAS shares at once).
 - Still to do: totals of a hard-linked tree scanned over SMB (Samba reports
   `nlink` 1, so the totals count every name); mount nodes from the TrueNAS,
   Proxmox and generic Linux collectors.
+- Moved to v0.2.8: the in-memory name table of `filecat server` (fast
+  substring on every backend).
 
 ## Backlog (not scheduled)
 
