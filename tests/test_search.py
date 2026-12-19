@@ -641,3 +641,65 @@ def test_a_large_catalog_gets_its_name_index_from_reindex_not_from_connect(fixtu
     args = SimpleNamespace(backend="sqlite", out=path, dsn=None, batch=2, json=False)
     assert search_cmd.run(args) == 0
     assert "building index idx_files_name_lc" in capsys.readouterr().err
+
+
+def test_a_record_stored_later_without_name_lc_is_still_found(fixture_dir, monkeypatch):
+    """An older filecat writing to the same catalog leaves name_lc empty: a connection that already
+    saw every record filled must notice, not go on searching name_lc only."""
+    import sqlite3
+    from filecat.backends import base
+    path = str(fixture_dir / "c.sqlite")
+    b = SqliteBackend(path)
+    for d in catalog_docs():
+        b.put(d)
+    b.flush()
+    assert b._name_lc_ready()
+    other = sqlite3.connect(path)
+    other.execute("UPDATE files SET name_lc = NULL WHERE rel_path = 'a/evening.exe'")
+    other.commit()
+    other.close()
+    assert b._name_lc_ready()                                       # believed for a few seconds
+    monkeypatch.setattr(base, "NAMES_READY_SECONDS", 0.0)
+    assert not b._name_lc_ready()
+    assert "a/evening.exe" in names(run(b, "eve*.exe", roots=[NAS]))
+    b.close()
+
+
+def test_the_same_path_in_two_roots_has_a_fixed_order(be):
+    for root in (OLD, NAS, LOCAL):
+        be.put(doc(root, "mirror/same.txt", 1, kind="text"))
+    be.flush()
+    pages = [find(be, "same.txt", limit=1, offset=i)["rows"][0]["root"] for i in range(3)]
+    assert pages == sorted((NAS, OLD, LOCAL), key=root_id)
+    assert [r["root"] for r in find(be, "same.txt")["rows"]] == pages
+
+
+def test_rows_are_ordered_by_root_only_when_there_are_several():
+    from filecat.browse import sql_order
+    q = {"sort": "name", "desc": False}
+    assert sql_order(q).endswith("rel_path ASC, root_id ASC")
+    assert sql_order({**q, "roots": [NAS, OLD]}).endswith("root_id ASC")
+    assert "root_id" not in sql_order({**q, "roots": [NAS]}) + sql_order({**q, "root": NAS})
+
+
+def test_sql_server_positions_count_utf16_units():
+    from filecat.browse import MSSQL, SQLITE, sql_facets
+    q = {"path": "\U0001f389", "depth": 2}                           # one code point, two UTF-16 units
+    assert "SUBSTRING(rel_path, 4, 4000)" in sql_facets(q, "folder", MSSQL)[0]
+    assert "substr(rel_path, 3)" in sql_facets(q, "folder", SQLITE)[0]
+
+
+def test_sql_server_compares_paths_by_code_point():
+    """SQL Server's older default collations give an emoji no weight: a path test there must use the
+    binary collation, or `path:🎉` finds nothing (CHARINDEX skips the emoji) and '' equals '🎉'."""
+    from filecat.browse import MSSQL, POSTGRES, sql_where
+    where = sql_where({"path": "\U0001f389"}, MSSQL, None)[0]
+    assert "rel_path COLLATE Latin1_General_BIN2 = ?" in where
+    assert "CHARINDEX(?, rel_path COLLATE Latin1_General_BIN2) = 1" in where
+    assert "COLLATE" not in sql_where({"path": "a"}, POSTGRES, None)[0]
+
+
+def test_facets_below_a_folder_with_an_emoji(fbe):
+    fbe.put(doc(NAS, "\U0001f389/sub/x.txt", 3, kind="text"))
+    fbe.flush()
+    assert table(facets(fbe, "folder", path="\U0001f389", roots=[NAS])) == {"sub": (1, 3)}

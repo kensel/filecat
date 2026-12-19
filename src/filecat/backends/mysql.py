@@ -320,7 +320,6 @@ class MysqlBackend(Backend):
                 cur.execute(stmt)
         self.conn.commit()
         self._migrate()
-        self._names_ready = False
         self._buffer: list[Document] = []
         self._last_flush = time.monotonic()
 
@@ -362,14 +361,10 @@ class MysqlBackend(Backend):
                 cur.execute("CREATE INDEX idx_files_name_lc ON files(name_lc)")
             self.conn.commit()
 
-    def _name_lc_ready(self) -> bool:
-        """True once every row has a name_lc (cached: a put always fills it)."""
-        if not self._names_ready:
-            with self.conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM files WHERE name_lc IS NULL LIMIT 1")
-                self._names_ready = cur.fetchone() is None
-            self.conn.commit()
-        return self._names_ready
+    def _names_unfilled(self) -> bool:
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM files WHERE name_lc IS NULL LIMIT 1")
+            return cur.fetchone() is not None
 
     def reindex_names(self, progress: Callable[[int], None] | None = None, batch: int = 5000,
                       say: Callable[[str], None] | None = None) -> int:
@@ -392,7 +387,7 @@ class MysqlBackend(Backend):
             done += len(todo)
             if progress:
                 progress(done)
-        self._names_ready = True
+        self._names_checked = None
         self._name_indexes(say)
         return done
 
@@ -465,6 +460,7 @@ class MysqlBackend(Backend):
     def query(self, q: dict[str, Any]) -> dict[str, Any]:
         from ..browse import MYSQL, sql_order, sql_where
         self.flush()
+        self.conn.commit()      # a new snapshot: REPEATABLE READ keeps the first read's
         rid = root_id(q["root"]) if q.get("root") is not None else None
         where, params = sql_where(q, MYSQL, rid)
         with self.conn.cursor() as cur:
@@ -474,17 +470,20 @@ class MysqlBackend(Backend):
                 f"SELECT document FROM files{where} ORDER BY {sql_order(q, MYSQL)} LIMIT %s OFFSET %s",
                 [*params, q["limit"], q["offset"]])
             rows = [json.loads(r[0]) for r in cur.fetchall()]
+        self.conn.commit()
         return {"total": int(total), "bytes": int(nbytes), "rows": rows}
 
     def search_names(self, q: dict[str, Any]) -> dict[str, Any]:
         from ..browse import MYSQL, sql_order, sql_where
         self.flush()
+        self.conn.commit()      # a new snapshot: REPEATABLE READ keeps the first read's
         rid = root_id(q["root"]) if q.get("root") is not None else None
         where, params = sql_where(q, MYSQL, rid, self._name_lc_ready())
         with self.conn.cursor() as cur:
             cur.execute(f"SELECT document FROM files{where} ORDER BY {sql_order(q, MYSQL)} "
                         "LIMIT %s OFFSET %s", [*params, q["limit"] + 1, q["offset"]])
             rows = [json.loads(r[0]) for r in cur.fetchall()]
+        self.conn.commit()
         return {"rows": rows[:q["limit"]], "more": len(rows) > q["limit"]}
 
     def search_facets(self, q: dict[str, Any], by: str, limit: int = 20) -> dict[str, Any]:
@@ -492,10 +491,12 @@ class MysqlBackend(Backend):
         if (err := self._facet_error(q, by)) is not None:
             return err
         self.flush()
+        self.conn.commit()      # a new snapshot: REPEATABLE READ keeps the first read's
         sql, params = sql_facets(q, by, MYSQL, self._name_lc_ready())
         with self.conn.cursor() as cur:
             cur.execute(sql, params)
             rows = cur.fetchall()
+        self.conn.commit()
         return facet_result(rows, limit)
 
     def subtree(self, root: str, parent: str) -> list[dict[str, Any]]:

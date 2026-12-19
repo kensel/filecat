@@ -121,7 +121,6 @@ class MongoBackend(Backend):
         self.files.create_index("mime")
         # lower-cased name, for the file-name search; documents stored before it existed
         # get it from reindex_names() (`filecat search reindex`)
-        self._names_ready = False
         n = self.files.estimated_document_count()
         if n <= INDEX_AT_CONNECT_MAX_ROWS:
             self._name_indexes()
@@ -211,6 +210,7 @@ class MongoBackend(Backend):
     def query(self, q: dict[str, Any]) -> dict[str, Any]:
         """Native filter: the same rules as browse.matches(), as a Mongo query."""
         self.flush()
+        from ..browse import many_roots
         match = self._browse_filter(q)
         total = self.files.count_documents(match)
         agg = list(self.files.aggregate(
@@ -226,6 +226,8 @@ class MongoBackend(Backend):
         sort[q["sort"]] = -1 if q["desc"] else 1
         if q["sort"] != "rel_path":
             sort["rel_path"] = 1
+        if many_roots(q):       # the same path in two roots: a fixed order, or pages repeat and skip rows
+            sort["root_id"] = 1
         pipeline += [{"$sort": sort}, {"$skip": q["offset"]}, {"$limit": q["limit"]},
                      {"$project": {"_id": 0, "_notdir": 0}}]
         rows = list(self.files.aggregate(pipeline, allowDiskUse=True))
@@ -252,11 +254,8 @@ class MongoBackend(Backend):
                 say("building index name_lc_1")
             self.files.create_index("name_lc")
 
-    def _name_lc_ready(self) -> bool:
-        """True once every document has a name_lc (cached: a put always fills it)."""
-        if not self._names_ready:
-            self._names_ready = self.files.find_one({"name_lc": None}, {"_id": 1}) is None
-        return self._names_ready
+    def _names_unfilled(self) -> bool:
+        return self.files.find_one({"name_lc": None}, {"_id": 1}) is not None
 
     def reindex_names(self, progress: Callable[[int], None] | None = None, batch: int = 5000,
                       say: Callable[[str], None] | None = None) -> int:
@@ -277,7 +276,7 @@ class MongoBackend(Backend):
                 done += len(todo)
             if progress:
                 progress(done)
-        self._names_ready = True
+        self._names_checked = None
         self._name_indexes(say)
         return done
 
@@ -352,13 +351,16 @@ class MongoBackend(Backend):
 
     def search_names(self, q: dict[str, Any]) -> dict[str, Any]:
         """Backend.search_names in Mongo: no count, one page plus a look-ahead row."""
+        from ..browse import many_roots
         self.flush()
         sort = {q["sort"]: -1 if q["desc"] else 1}
         if q["sort"] != "rel_path":
             sort["rel_path"] = 1
+        if many_roots(q):       # the same path in two roots: a fixed order, or pages repeat and skip rows
+            sort["root_id"] = 1
         rows = list(self.files.find(self._browse_filter(q, self._name_lc_ready()), _HIDE)
                     .sort(list(sort.items()))
-                    .skip(q["offset"]).limit(q["limit"] + 1))
+                    .skip(q["offset"]).limit(q["limit"] + 1).allow_disk_use(True))
         return {"rows": rows[:q["limit"]], "more": len(rows) > q["limit"]}
 
     def search_facets(self, q: dict[str, Any], by: str, limit: int = 20) -> dict[str, Any]:
