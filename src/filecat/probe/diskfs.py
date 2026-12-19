@@ -121,11 +121,29 @@ def parse_gpt(g: Any, sector_size: int = SECTOR) -> list[dict[str, Any]] | None:
             "size": max(0, last - first + 1) * sector_size,
             "type_guid": type_guid.upper(), "type_name": GPT_TYPES.get(type_guid, "Unknown"),
         }
+        if any(e[16:32]):
+            row["guid"] = _guid_le(e[16:32]).upper()      # unique partition GUID: kept by a copy
         name = e[56:esz].decode("utf-16-le", "replace").split("\x00")[0]
         if name:
             row["name"] = name
         rows.append(row)
     return rows
+
+
+def gpt_disk_guid(g: Any, sector_size: int = SECTOR) -> str | None:
+    """The GPT header's disk GUID: the same on every copy of the disk."""
+    hdr = g.read(sector_size, 92)
+    if hdr[:8] != b"EFI PART" or not any(hdr[56:72]):
+        return None
+    return _guid_le(hdr[56:72]).upper()
+
+
+def mbr_signature(sector: bytes) -> str | None:
+    """The 32-bit MBR disk signature (offset 440) as 8 hex digits; None when zero."""
+    if len(sector) < SECTOR:
+        return None
+    sig = struct.unpack_from("<I", sector, 440)[0]
+    return f"{sig:08X}" if sig else None
 
 
 # --- filesystems ------------------------------------------------------

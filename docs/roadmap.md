@@ -451,8 +451,30 @@ Everything does for one PC (e.g. `eve*.exe` on all NAS shares at once).
 - [x] **Cleanup**: `ScanServer.ps1` moved to `scripts/`,
   `file-catalog-requirements.md` to `docs/`, `docs/TODO.md` folded into the
   backlog below, the draft `docs/research/rust-agent/` sources removed.
-- Moved to v0.2.6: the in-memory name table of `filecat server` (fast substring
+- Moved to v0.2.6, then v0.2.7: the in-memory name table of `filecat server` (fast substring
   on every backend).
+
+## v0.2.6: copies of disk images and drives (done)
+
+- [x] **Disk and partition IDs in the probe**: GPT disk GUID, unique partition
+  GUIDs, MBR disk signature and `probe.partitions` (offset, size, type, GUID).
+- [x] **`dupes --images`**: disk images linked by disk and volume IDs, any
+  size or container format; names that differ only in a disk-image extension;
+  `--dissect` file listings (count, newest file, digest) kept as
+  `probe.listing`.
+- [x] **`dupes --disk`**: physical drives against the catalog's images and the
+  other attached drives, remembered by serial in `drives.json` (new drives
+  checked, `--watch`); `--newest` reads each NTFS `$MFT` (BitLocker through
+  the mounted volume); `--color`.
+- [x] **`enrich` gives up on unreachable servers and shares**: a credential
+  error skips the server's other shares, 3 credential or network errors in a
+  row end a share, access denied never does; the real Windows error code is
+  shown instead of `[Errno 22]`.
+- [x] README: the viewer password (`server set-password`).
+- Still to do: a file-by-file comparison of two volumes whose IDs differ
+  (docs/dupes.md "Not done"); `scan` stopping early in the middle of a share.
+- Moved to v0.2.7: the in-memory name table of `filecat server` (fast
+  substring on every backend).
 
 ## Backlog (not scheduled)
 

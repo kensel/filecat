@@ -60,16 +60,45 @@ def compare_streams(exe: str, image_a: str, image_b: str) -> dict[str, Any]:
     "digest": sha256 of the listing}. Otherwise {"identical": False,
     "compared": n entries that matched, "first_difference": [entry_a, entry_b]}
     where an entry is (path, size, mtime), or None past the end of the shorter."""
-    digest = hashlib.sha256()
-    n = 0
+    acc = _Summary()
     a, b = walk(exe, image_a), walk(exe, image_b)
     try:
         for ea, eb in zip_longest(a, b):
             if ea != eb:
-                return {"identical": False, "compared": n, "first_difference": [ea, eb]}
-            n += 1
-            digest.update(f"{ea[0]}\0{ea[1]}\0{ea[2]}\n".encode("utf-8", "replace"))
+                return {"identical": False, "compared": acc.files, "first_difference": [ea, eb]}
+            acc.add(ea)
     finally:
         a.close()
         b.close()
-    return {"identical": True, "files": n, "digest": digest.hexdigest()}
+    return {"identical": True, **acc.result()}
+
+
+class _Summary:
+    """File count, newest file and the digest of a listing, entry by entry."""
+
+    def __init__(self) -> None:
+        self.digest = hashlib.sha256()
+        self.files = 0
+        self.newest = ("", "")
+
+    def add(self, entry: tuple[str, int, str]) -> None:
+        path, size, mtime = entry
+        self.files += 1
+        self.digest.update(f"{path}\0{size}\0{mtime}\n".encode("utf-8", "replace"))
+        if mtime > self.newest[0]:
+            self.newest = (mtime, path)
+
+    def result(self) -> dict[str, Any]:
+        return {"files": self.files, "digest": self.digest.hexdigest(),
+                "newest": self.newest[0] or None, "newest_path": self.newest[1] or None}
+
+
+def summarize(exe: str, image: str) -> dict[str, Any]:
+    """One image's whole listing, kept as {"files", "digest", "newest",
+    "newest_path"}; two images with the same digest list the same files with
+    the same sizes and mtimes. The newest is the latest mtime as target-query
+    prints it (ISO 8601, so it sorts as text)."""
+    acc = _Summary()
+    for entry in walk(exe, image):
+        acc.add(entry)
+    return acc.result()

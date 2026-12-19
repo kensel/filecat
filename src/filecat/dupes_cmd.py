@@ -23,7 +23,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterable
 
-from . import imagelist
+from . import imagelist, neterrors
 from .aliases import source_path
 from .backends import open_backend
 from .enrich import parse_path_map
@@ -85,10 +85,12 @@ def find_duplicates(docs: Iterable[dict[str, Any]], local_path: Callable[[str, s
 
     def measure(d: dict[str, Any], digest: Callable[[str], Any]) -> Any:
         nonlocal done
+        path = local_path(d["root"], d["rel_path"])
         try:
-            return digest(local_path(d["root"], d["rel_path"]))
+            return digest(path)
         except OSError as exc:
-            errors.append(f"{d['root']} {d['rel_path']}: {exc}")
+            # with the Windows code: open() reports a wrong password as "[Errno 22] Invalid argument"
+            errors.append(f"{d['root']} {d['rel_path']}: {neterrors.describe(exc, path)}")
             return None
         finally:
             done += 1
@@ -198,6 +200,19 @@ def run(args: Any) -> int:
         return 2
     started = time.monotonic()
     total = wasted = bad = 0
+    if getattr(args, "watch", False) and not getattr(args, "disk", None):
+        print("filecat dupes: --watch goes with --disk", file=sys.stderr)
+        return 2
+    if getattr(args, "disk", None):
+        from . import drives
+        with open_backend(args.backend, args.out, args.dsn) as backend:
+            return drives.run(args, backend)
+    if getattr(args, "images", False):
+        from . import image_dupes
+        with open_backend(args.backend, args.out, args.dsn) as backend:
+            code = image_dupes.run(args, backend, local_path)
+        print(f"dupes: in {time.monotonic() - started:.1f}s", file=sys.stderr)
+        return code
     with open_backend(args.backend, args.out, args.dsn) as backend:
         # one band at a time, largest first: files of one size share a band
         for i, floor in enumerate(floors):
@@ -228,6 +243,10 @@ def run(args: Any) -> int:
                     print(f"    {p['root']}  {p['rel_path']}" + (f"  [backup: {p['backup']}]" if p.get("backup") else ""))
                 if "listing" in c:
                     print(f"    file listings: {c['listing']}")
+                    for r in c.get("listing_detail") or []:
+                        if r["identical"]:
+                            print(f"      {r['files']} files, newest {r['newest']}  {r['newest_path'] or ''}")
+                            break
             for e in errors[:20]:
                 print(f"dupes: {e}", file=sys.stderr)
             sys.stdout.flush()

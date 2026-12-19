@@ -702,6 +702,17 @@ Imported files have size and times but no hash, kind, or type yet. `filecat enri
   mapped drive while keeping the recorded root. `--limit N` and `--kind unknown`
   narrow a run. A file whose size or mtime changed since the import is
   remeasured in full.
+* Unreachable roots are skipped, with a line each at the end. A credential
+  error on a root (wrong password, conflicting credentials, account locked:
+  Windows keeps one set of credentials per server) skips every other root of
+  that server untried, reported as one line listing them. A root that starts
+  failing partway, because a session dropped or the NAS restarted, is given up
+  after 3 files in a row fail with a credential or network error; its other
+  files are left unread, and none of them is marked missing or broken. Access
+  denied is about one file and never stops a root, so a changed ACL on a few
+  files does not skip the rest. Errors show the Windows code and message
+  (`[WinError 1326] The user name or password is incorrect`), not the bare
+  `[Errno 22] Invalid argument` Python reports for codes it does not know.
 
 ## Disk images
 
@@ -725,6 +736,33 @@ turns the scan off); ISO listings use `--archive-scan-cap` and `--max-members`.
 Differencing images and compressed/encrypted qcow2 are described but their
 guest is not mapped. The reference script this is built from (disk_inspector
 v2.1) is kept in `contrib/disk_inspector/`.
+GPT images also record the disk GUID and each partition's unique GUID, MBR
+images the disk signature, and `probe.partitions` the layout, so copies can be
+matched by ID whatever their container format.
+
+### Copies of disk images and physical drives
+
+```
+filecat dupes --images [--dissect EXE]
+filecat dupes --disk [new|all|N|DEVICE|SERIAL] [--newest] [--watch] [--color auto|always|never]
+```
+
+`--images` links disk images that hold the same disk or the same volumes (disk
+GUID, partition GUIDs, NTFS/ext/Btrfs/LUKS/BitLocker volume IDs), from the
+catalog alone and in any size or format (a VMDK converted from a VHDX, a raw
+copy of a qcow2, a resized disk). It also lists names that differ only in a
+disk-image extension. With `--dissect`, each image's files are listed by
+dissect's `target-query` (run as its own process) for a file count and newest
+file, kept in the record.
+
+`--disk` answers "is this drive already imaged before I wipe it?": a physical
+drive against the catalog's images and the other attached drives. The first run
+remembers every drive by serial number (`drives.json` beside `filecat.toml`);
+later runs check only drives not seen before, and `--watch` checks each one as
+it is plugged in. From an elevated prompt the drive itself is read (otherwise
+the IDs Windows or `lsblk` reports), and `--newest` reads each NTFS volume's
+`$MFT` for file count, newest file and how many files are newer on either side
+of a match. See [docs/dupes.md](docs/dupes.md) sections 5 and 6.
 
 ## Ollama
 

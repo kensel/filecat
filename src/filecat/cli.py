@@ -378,6 +378,30 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also report clusters made only of backup data (generations of one backup, "
                         "copies of a backup folder); by default a backup file is reported only "
                         "when it matches a file outside the backups")
+    p.add_argument("--images", action="store_true",
+                   help="disk images that are copies of each other in any size or format: linked by the "
+                        "disk GUID / MBR signature / VHD id and the partition GUIDs and volume serials the "
+                        "scan recorded (no file is read), plus names that differ only in a disk-image "
+                        "extension. With --dissect, each image's file count and newest file, kept in "
+                        "the record. --bands, --samples, --full do not apply")
+    p.add_argument("--disk", nargs="?", const="new", metavar="new|all|N|DEVICE|SERIAL",
+                   help="is a physical drive already imaged in the catalog? Reads the drive's disk / "
+                        "partition / volume IDs (from the drive itself when elevated, else from the OS) and "
+                        "lists the disk images sharing them. Drives are remembered by serial number in "
+                        "drives.json beside filecat.toml: `new` (the default) registers the attached drives "
+                        "on its first run and later checks only drives not seen before; `all` checks every "
+                        "attached drive; N, \\\\.\\PhysicalDriveN, /dev/sdX or a serial checks one")
+    p.add_argument("--newest", action="store_true",
+                   help="with --disk: read each NTFS volume's $MFT from the drive and from every attached "
+                        "drive it matches (needs an elevated prompt): file count, newest file, and how many "
+                        "files are newer on one side than anything on the other")
+    p.add_argument("--color", choices=("auto", "always", "never"), default="auto",
+                   help="with --disk: colour the drive, its partitions and the verdict (auto: only on a "
+                        "terminal that shows colour, and not when NO_COLOR is set)")
+    p.add_argument("--watch", action="store_true",
+                   help="with --disk: keep running and check each new drive as it is attached")
+    p.add_argument("--watch-interval", dest="watch_interval", type=float, default=5, metavar="SECONDS",
+                   help="with --watch: how often the drives are listed (default 5)")
     p.add_argument("--top", type=int, default=100, help="clusters to print, most wasted space first (0 = all)")
     p.add_argument("--workers", type=int, default=4, help="files read in parallel")
     p.add_argument("--path-map", dest="path_map", action="append", metavar="ROOT=LOCAL",

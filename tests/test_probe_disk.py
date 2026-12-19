@@ -148,6 +148,16 @@ def test_raw_mbr_ntfs_windows(fixture_dir):
                           "type_code": "0x07"}]
     assert pr["members_count"] == 1 and pr["member_roles"] == {"volume": 1}
     assert pr["bytes_read"] < 3 * MiB
+    assert "mbr_signature" not in pr                         # zero signature: not recorded
+    assert pr["partitions"] == [{"location": "partition1", "start": MiB, "size": 2000 * 512, "type": "0x07"}]
+
+
+def test_mbr_disk_signature(fixture_dir):
+    sector0 = bytearray(mbr((0x80, 0x07, 2048, 2000)))
+    struct.pack_into("<I", sector0, 440, 0xA1B2C3D4)
+    buf = Buf().put(0, bytes(sector0)).put(MiB, ntfs_boot())
+    r = probe(buf.save(fixture_dir / "sig.img"))
+    assert r.probe["mbr_signature"] == "A1B2C3D4"
 
 
 def test_disk_scan_cap_zero_skips_content_scan(fixture_dir):
@@ -162,15 +172,18 @@ def test_gpt_three_entries(fixture_dir):
     sector0 = bytearray(mbr((0, 0xEE, 1, 0xFFFFFFFF)))
     hdr = bytearray(92)
     hdr[0:8] = b"EFI PART"
+    disk_guid = uuid.uuid4()
+    hdr[56:72] = disk_guid.bytes_le
     struct.pack_into("<QII", hdr, 72, 2, 128, 128)
     buf = Buf().put(0, bytes(sector0)).put(512, bytes(hdr))
+    part_guids = [uuid.uuid4() for _ in range(3)]
     for i, (guid, name, start) in enumerate((
             ("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "EFI", 2048),
             ("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "Data", 4096),
             ("0FC63DAF-8483-4772-8E79-3D69D8477DE4", "root", 6144))):
         e = bytearray(128)
         e[0:16] = uuid.UUID(guid).bytes_le
-        e[16:32] = uuid.uuid4().bytes_le
+        e[16:32] = part_guids[i].bytes_le
         struct.pack_into("<QQ", e, 32, start, start + 1999)
         e[56:56 + 2 * len(name)] = name.encode("utf-16-le")
         buf.put(1024 + 128 * i, bytes(e))
@@ -189,6 +202,10 @@ def test_gpt_three_entries(fixture_dir):
     assert rows[1]["offset"] == 4096 * 512 and rows[1]["size"] == 2000 * 512
     ext = [f for f in r.probe["filesystems"] if f["type"] == "ext"][0]
     assert ext["filesystem"] == "ext4" and ext["label"] == "data"
+    assert r.probe["disk_guid"] == str(disk_guid).upper()
+    assert [m["guid"] for m in rows] == [str(g).upper() for g in part_guids]
+    assert [p["guid"] for p in r.probe["partitions"]] == [str(g).upper() for g in part_guids]
+    assert r.probe["partitions"][1]["type"] == "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 
 
 def test_extended_mbr_chain(fixture_dir):

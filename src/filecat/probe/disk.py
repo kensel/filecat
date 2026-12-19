@@ -85,6 +85,20 @@ def probe_disk(path: str, name: str, size: int, head: bytes, opts: ScanOptions, 
     return True
 
 
+def inspect_open(f: Any, size: int, name: str, opts: ScanOptions) -> dict[str, Any] | None:
+    """The probe of an open whole disk or image (`f` has seek and read), as a
+    record's probe would hold it, without member rows; None when no partition
+    table or filesystem is found. drives.py reads physical drives with it."""
+    io = diskio.Io(f, size)
+    rep = _inspect(io, io.read_at(0, 8192), name, None, opts)
+    if rep is not None:
+        rep.pop("members", None)
+        rep.pop("members_truncated", None)
+        rep["bytes_read"] = io.bytes_read
+        rep = {k: v for k, v in rep.items() if v is not None and v != [] and v != {}}
+    return rep
+
+
 def _apply(rep: dict[str, Any], result: Any, opts: ScanOptions) -> None:
     rows = rep.pop("members", None)
     truncated = rep.pop("members_truncated", False)
@@ -162,11 +176,13 @@ def _analyze(g: Any, io: diskio.Io, head: bytes, rep: dict[str, Any], opts: Scan
     fs0 = diskfs.detect_filesystem(g, 0)
     if gpt is not None:
         rep["partition_table"] = "GPT"
+        rep["disk_guid"] = diskfs.gpt_disk_guid(g, sector_size)
         if sector_size == 4096:
             rep["notes"].append("4096-byte sector GPT")
         _fill_partitions(g, gpt, rep)
     elif fs0 is None and diskfs.mbr_is_strong(sector0, g.size):
         rep["partition_table"] = "MBR"
+        rep["mbr_signature"] = diskfs.mbr_signature(sector0)
         _fill_partitions(g, diskfs.parse_mbr(g), rep)
     elif fs0 is not None:
         _fill_volumes(rep, [("offset 0", 0, fs0)])
@@ -197,7 +213,7 @@ def _member_row(i: int, p: dict[str, Any], fs: dict[str, Any] | None) -> dict[st
         row["format"] = fs["type"]
         if fs.get("label"):
             row["label"] = fs["label"]
-    for key in ("type_name", "type_guid", "type_code", "name"):
+    for key in ("type_name", "type_guid", "type_code", "guid", "name"):
         if p.get(key):
             row[key] = p[key]
     return row
@@ -210,6 +226,11 @@ def _fill_partitions(g: Any, parts: list[dict[str, Any]], rep: dict[str, Any]) -
         rows.append(_member_row(i, p, fs))
         vols.append((f"partition{p['number']}", p["start"], fs))
     rep["members"] = rows
+    # the partition layout on the record itself, so `dupes --images` needs no member rows:
+    # [{"location", "start", "size", "type", "guid"?}] (guid: GPT's unique partition GUID)
+    rep["partitions"] = [{"location": f"partition{p['number']}", "start": p["start"], "size": p["size"],
+                          "type": p.get("type_guid") or p.get("type_code"),
+                          **({"guid": p["guid"]} if p.get("guid") else {})} for p in parts]
     _fill_volumes(rep, vols)
 
 

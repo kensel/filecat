@@ -13,8 +13,8 @@ import threading
 import time
 from typing import Any
 
-from . import (aliases, cloudfiles, fsource, preflight, record, redaction, rollup, rootcase, rootinfo,
-               secretfiles, summaries)
+from . import (aliases, cloudfiles, fsource, neterrors, preflight, record, redaction, rollup, rootcase,
+               rootinfo, secretfiles, summaries)
 from .agent_client import AgentError, Measurement, default_label
 from .backends import open_backend
 from .backends.base import Backend
@@ -92,7 +92,7 @@ def measure_file(root: str, rel_path: str, abs_path: str, st: os.stat_result,
             with open(abs_path, "rb") as f:
                 head = f.read(HEAD_BYTES)
         except OSError as e:
-            record.add_error(doc, "read", e)
+            record.add_error(doc, "read", neterrors.explain(e, abs_path))    # open() can hide the Windows code
         else:
             if secretfiles.private_key_in(head):
                 return unopened({"secret": "private_key"})      # before any hash, sample or probe
@@ -133,7 +133,7 @@ def measure_file(root: str, rel_path: str, abs_path: str, st: os.stat_result,
             # nanosecond filesystem and an agent scan of the same file give the same sha256_partial
             doc.update(hash_file(abs_path, size, mtime_ns - mtime_ns % 100, options.hash))
         except OSError as e:
-            record.add_error(doc, "hash", e)
+            record.add_error(doc, "hash", neterrors.explain(e, abs_path))
 
     return doc
 
