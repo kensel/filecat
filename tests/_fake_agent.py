@@ -289,6 +289,10 @@ class FakeAgent:
         self.served_as: dict[str, bytes] = {}           # real name -> the (non-UTF-8) bytes it is listed as
         self.unreadable: set[str] = set()               # names that fail to open when summed (EACCES)
         self.mounts: set[str] = set()                   # folder names that count as another file system
+        # agent path of a folder -> (source, fstype): a network mount on another `dev`, reported as
+        # kind "mount" by a list_dir that asks for `mounts` (0.2.7); `old_agent` ignores the option
+        self.network_mounts: dict[str, tuple[str, str]] = {}
+        self.old_agent = False
         self.sum_delay = 0.0                            # seconds per folder entered while summing
         self.progress_always = False                    # send a progress line whenever progress_ms is set
         self.max_sums = 4                               # concurrent long sums before `busy`
@@ -670,6 +674,11 @@ class FakeAgent:
                 entry.update(kind="link", link_target=os.readlink(child.path))
             elif child.is_dir(follow_symlinks=False):
                 entry["kind"] = "dir"
+                net = self.network_mounts.get(f"{base}/{child.name}")
+                if net is not None:
+                    entry["dev"] = dst.st_dev + 1     # the mount point is on another file system
+                    if req.get("mounts") is True and not self.old_agent:
+                        entry.update(kind="mount", mount={"source": net[0], "fstype": net[1]})
             elif not child.is_file(follow_symlinks=False):
                 entry["kind"] = "other"
             if self.windows_attributes is not None:

@@ -96,11 +96,14 @@ def new_document(root: str, rel_path: str, *, kind: str, size: int = 0,
 
 def add_fs_info(doc: dict[str, Any], *, allocated_size: int | None = None, ino: int | None = None,
                 dev: int | None = None, nlink: int | None = None) -> None:
-    """The optional file-system fields only a scan through filecat-agent knows
-    (an SMB scan leaves them out): `allocated_size`, the space the file really
-    takes (st_blocks * 512; a sparse file's is smaller than `size`), and
-    `ino` / `dev` / `nlink`, the identity of the file on its volume. Names
-    sharing (dev, ino) are hard links to one file; HardLinks counts it once."""
+    """The optional file-system fields: `allocated_size`, the space the file
+    really takes (st_blocks * 512; a sparse file's is smaller than `size`; agent
+    scans only), and `ino` / `dev` / `nlink`, the identity of the file on its
+    volume. An agent gives the inode and device; an SMB or local scan (0.2.7)
+    the file id and volume serial of the opened file (scan._add_handle_identity),
+    where Samba reports nlink 1 even for a hard link. Names sharing (dev, ino)
+    are hard links to one file; HardLinks counts it once when nlink says so,
+    and dupes groups them whatever nlink says."""
     if allocated_size is not None:
         doc["allocated_size"] = allocated_size
     if ino:

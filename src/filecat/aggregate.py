@@ -27,6 +27,9 @@ on top of their children, per spec). Design decisions worth writing down:
   opposed to a kind="empty" file which does have size=0 -- is counted in
   `unreadable` and left out of `total_bytes` and the percent base, but is
   still counted in `total_files` since it was a visited entry.
+* A file with several names (hard links: `nlink` over 1 and one `ino`/`dev`,
+  record.HardLinks) is counted in `total_files` once per name but its bytes
+  once, under the first name seen; the other names add 0 bytes to every table.
 * `suffix` groups use `"(none)"` for an empty/missing suffix. `description`
   is the first non-empty `probe.mime_glob_desc` seen for that suffix.
 * `mime` groups use `mime` when present, else `kind`.
@@ -44,7 +47,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from .record import NON_FILE_KINDS
+from .record import NON_FILE_KINDS, HardLinks
 
 
 def dir_key(rel_path: str, depth: int) -> str:
@@ -89,6 +92,7 @@ def _new_root_state() -> dict[str, Any]:
         "mime_counts": {},
         "dir_counts": {},
         "total_files": 0, "total_bytes": 0, "unreadable": 0,
+        "links": HardLinks(),
     }
 
 
@@ -111,7 +115,7 @@ class Aggregator:
             state["total_files"] += 1
             return
 
-        size = doc.get("size") or 0
+        size = state["links"].counted_doc(doc)     # a hard-linked file's bytes once per root
         state["total_files"] += 1
         state["total_bytes"] += size
 

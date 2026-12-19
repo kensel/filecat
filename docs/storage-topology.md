@@ -22,16 +22,18 @@ host (computer name)
      +- group .... optional: md array, ZFS vdev (the redundancy unit between disks and pool)
      +- volume ... volumeN / ZFS dataset / NTFS or ReFS volume / LV with a file system
          +- share  SMB or NFS share: a folder on the volume, and the catalog root for it
+             +- mount  another machine's share mounted in a folder of this share (NFS, SMB, fuse)
          +- lun .. iSCSI LUN, ZFS zvol, raw LV: a block device exported or consumed
          +- vdisk  VM disk, or an unattached image-library template
  +- vm ........... a VM the host runs (hypervisors); its vdisks point to it
 ```
 
 Between hosts, a `disk`, `lun` or `vdisk` links to the node on another host
-that provides it (section 5).
+that provides it, and a `mount` to the share it comes from (section 5).
 
-A response is one `host` plus a flat list of `nodes`. Eight node types,
-`disk group pool volume share lun vdisk vm`; every node has `id`, `type`,
+A response is one `host` plus a flat list of `nodes`. Nine node types,
+`disk group pool volume share lun vdisk vm mount` (`mount` is new in 0.2.7: a
+filecat older than that refuses a snapshot that has one); every node has `id`, `type`,
 `name`, `parent` (or null), optional `health`/`detail`, capacity fields, and
 a `platform` object.
 
@@ -445,6 +447,40 @@ of the hosts whose disks are made of it, at any depth (a cluster is not a
 guest). This supersedes note 04's `parent_storage` and `child_server`: the
 upward link is the `backing`/`match` on the guest's disk, the downward
 "Jump to Guest Shares" button is `guest_servers` on the LUN or vdisk.
+
+### Mounted shares (0.2.7)
+
+A `mount` node is a folder of this host where another machine's share is
+mounted: an NFS or SMB mount, a DSM remote folder, a fuse mount. A scan
+records it as one link and does not walk it (docs/scanning.md, section 7);
+the topology says where its files really are.
+
+| field | value |
+|---|---|
+| `parent` | the share it is in (or the volume, or none) |
+| `path` | the mount point on the host, `/volume1/Media/Music` |
+| `unc` | the folder's own catalog path, `\\nas-main\Media\Music` |
+| `fs_type`, `device` | the file system type and the source, as the mount table has them: `nfs4`, `nas-b:/volume1/Music` |
+| `match` | `unc:<the source's catalog path>`, `unc:\\nas-b\Music`, when the source has one |
+
+The Synology collector makes one for every `nfs`, `nfs4`, `cifs`, `smb3` and
+`smbfs` line of `/proc/mounts`, and every `fuse.*` line whose source names a
+remote (`host:path`, `//host/...`; not the local `fuse.synodedup-fused` Active
+Backup view), whose mount point is inside a
+shared folder (a mount outside every share is not reached by a scan and is
+left out). The `unc:` key comes from the source as `mounts.source_unc` maps it:
+`//server/share` as written, `server:/volumeN/<share>/rest` by Synology's
+layout. A `[[mounts]]` table in filecat.toml (docs/scanning.md) adds the same
+node to the snapshot of the host whose `unc_server` is the folder's server,
+when that host's snapshot does not have it already (`topology.add_mounts`,
+used by `storage links` and the viewer; the stored snapshot is not changed).
+
+`resolve` links a mount to the one `share` on another host whose catalog root
+(`unc`, else `<unc_server>\<name>`) is the `unc:` key or holds it
+(case-insensitive), with `via: "mount"`. None is `Unresolved` ("no host
+snapshot has the share ..."), and so is a mount whose source has no UNC form.
+A mount link is not a disk link: `physical_summary`, `guest_servers` and the
+manual `[[storage.links]]` leave it alone.
 
 ### Compute versus storage, and cluster scope
 

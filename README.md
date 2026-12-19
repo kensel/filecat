@@ -764,6 +764,23 @@ the IDs Windows or `lsblk` reports), and `--newest` reads each NTFS volume's
 `$MFT` for file count, newest file and how many files are newer on either side
 of a match. See [docs/dupes.md](docs/dupes.md) sections 5 and 6.
 
+### Hard links and mounted shares
+
+`filecat dupes` reports several names of one file (hard links, such as a
+package cache linked into each virtual environment) as one file, not as
+wasted space; `--hardlinks` lists them. A share of another machine mounted
+inside a scanned share (NFS, SMB, a remote folder) is recorded as one link to
+that share and not walked, so its files are not catalogued twice. An agent
+0.2.7 or later finds such mounts itself; over SMB, declare them:
+
+```toml
+[[mounts]]
+path = '\\nas-main\Media\Music'     # the folder, as the catalog names it
+source = 'nas-b:/volume1/Music'     # or '\\nas-b\Music'
+```
+
+See [docs/scanning.md](docs/scanning.md) section 7 and [docs/dupes.md](docs/dupes.md) "Hard links".
+
 ## Ollama
 
 `--ollama --model NAME` sends records that the probe could not classify

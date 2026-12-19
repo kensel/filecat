@@ -120,13 +120,17 @@ def apply_stat_extras(doc: dict[str, Any], st: Any) -> None:
 
 class AgentEntry:
     """A list_dir entry that quacks like os.DirEntry for the walker. A
-    `rollup` entry (kind "rollup") carries the agent's totals in `rollup`."""
-    __slots__ = ("name", "kind", "link_target", "_stat", "_error", "rollup")
+    `rollup` entry (kind "rollup") carries the agent's totals in `rollup`; a
+    network mount point (kind "mount") its {"source", "fstype"} in `mount`, and
+    is neither a dir nor a file to the walker (mounts.py)."""
+    __slots__ = ("name", "kind", "link_target", "_stat", "_error", "rollup", "mount")
 
     def __init__(self, name: str, kind: str, stat: AgentStat | None, error: OSError | None,
-                 link_target: str | None = None, rollup: dict[str, Any] | None = None) -> None:
+                 link_target: str | None = None, rollup: dict[str, Any] | None = None,
+                 mount: dict[str, str] | None = None) -> None:
         self.name = name
         self.kind = kind
+        self.mount = mount
         self.link_target = link_target
         self._stat = stat
         self._error = error
@@ -347,7 +351,8 @@ class AgentSource:
     # --- what the walker asks ---
     def _list(self, unc: str) -> tuple[AgentStat, AgentListing]:
         try:
-            listing = self.client().list_dir(self.posix(unc), progress_ms=self._progress_ms)
+            listing = self.client().list_dir(self.posix(unc), progress_ms=self._progress_ms,
+                                             mounts=True)
         except ValueError as e:         # the path has no POSIX form on this agent
             raise OSError(f"{self.description}: {e}") from None
         except OSError as e:
@@ -373,7 +378,8 @@ class AgentSource:
             stat = AgentStat(e.size, e.mtime_ns, e.ctime_ns, e.ino, e.dev, e.nlink, e.allocated_size,
                              e.attributes)
         target = to_storage(e.link_target) if e.link_target is not None else None
-        return AgentEntry(name, e.kind, stat, error, target)
+        return AgentEntry(name, e.kind, stat, error, target,
+                          mount=e.mount if e.kind == "mount" else None)
 
     def stat_root(self, unc: str) -> AgentStat:
         """The root folder's own times; raises OSError, with the agent named,

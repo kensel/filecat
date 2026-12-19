@@ -32,6 +32,10 @@ message or `config show` line repeats a pattern.
 `[server]` and `[[server.jobs]]` configure `filecat server` (health checks and scheduled scans, storage
 collects and store re-sums); server_cfg.load_server validates them. See docs/agent-server.md.
 
+`[[mounts]]` declare folders that are another machine's share mounted inside a scanned tree
+(NFS, SMB, a DSM remote folder): the scan records each as one link to that share and does not
+walk it (mounts.py, docs/scanning.md). An agent 0.2.7 or later finds them itself.
+
 `[[storage.hosts]]` (a host with no agent) and `[[storage.links]]` (which disk is made of which
 node on another host) are written by hand; load_storage validates them and
 `filecat storage links` checks them against saved topology snapshots. See
@@ -304,6 +308,7 @@ class StorageConfig:
     would hold with source "catalog" (read-only in the viewer when they come from here)."""
     links: list[ManualLink] = field(default_factory=list)
     hosts: list[Topology] = field(default_factory=list)
+    mounts: list[Any] = field(default_factory=list)     # mounts.Mount with unc: [[mounts]], topology.add_mounts
 
 
 def _storage_host(table: Any, index: int) -> Topology:
@@ -364,9 +369,15 @@ def _storage_link(table: Any, index: int) -> ManualLink:
 def load_storage(cfg: dict[str, Any]) -> StorageConfig:
     """The validated [[storage.hosts]] and [[storage.links]], in file order. Refs are checked
     for their syntax only; whether a host or node exists is for resolve_links to report."""
+    from .mounts import load_mounts
+    try:
+        agents = load_agents(cfg)
+    except ConfigError:
+        agents = []
+    declared = [m.with_unc(agents) for m in load_mounts(cfg)]
     section = cfg.get("storage")
     if section is None:
-        return StorageConfig()
+        return StorageConfig(mounts=declared)
     if not isinstance(section, dict):
         raise ConfigError("storage: write [[storage.hosts]] and [[storage.links]] tables")
     unknown = [k for k in section if k not in STORAGE_KEYS]
@@ -389,7 +400,7 @@ def load_storage(cfg: dict[str, Any]) -> StorageConfig:
         if start in starts:
             raise ConfigError(f"[[storage.links]]: {link.from_ref!r} is linked twice (a disk is made of one thing)")
         starts.add(start)
-    return StorageConfig(links, hosts)
+    return StorageConfig(links, hosts, declared)
 
 
 def agent_for(agents: list[AgentConfig], unc_path: str) -> AgentConfig | None:
@@ -439,6 +450,8 @@ def apply(args: Any, cfg: dict[str, Any]) -> None:
         args.rollup_config = rollups
     if hasattr(args, "no_agent"):
         args.agents = [] if args.no_agent else load_agents(cfg)
+        from .mounts import load_mounts
+        args.mounts = load_mounts(cfg)
         if args.agent and not has_agent(args.agents, args.agent):
             known = ", ".join(a.name for a in args.agents) or "none configured"
             raise ConfigError(f"--agent {args.agent}: no such [[agents]] in filecat.toml ({known})")
@@ -529,6 +542,17 @@ STORAGE_EXAMPLE = [
 ]
 
 
+MOUNTS_EXAMPLE = [
+    "# A folder that is another machine's share mounted inside a scanned tree (NFS, SMB, a",
+    "# remote folder): recorded as one link to that share, never walked, so its files are not",
+    "# catalogued twice. Needed for SMB scans; an agent 0.2.7 or later finds mounts itself.",
+    "# [[mounts]]",
+    "# path = '\\\\nas-main\\Media\\Music'     # the folder, as the catalog names it",
+    "# source = '\\\\nas-b\\Music'              # or nas-b:/volume1/Music, //nas-b/Music",
+    '# fstype = "nfs"',
+]
+
+
 AGENTS_EXAMPLE = [
     "# filecat-agent on a NAS (docs/agent-protocol.md), one [[agents]] per host. The agent prints",
     "# its cert_sha256 when it starts; the token is the one it was started with.",
@@ -599,7 +623,7 @@ SERVER_EXAMPLE = [
 
 # The sections of filecat.toml in the order `config init` writes them; "" is the top-level keys.
 SECTIONS = ("", *FILE_BACKENDS, *SERVER_BACKENDS, "ollama", "aliases", "everything", "agents",
-            "rollups", "server", "storage")
+            "rollups", "mounts", "server", "storage")
 TOP_LEVEL_KEYS = ("backend",)
 # Keys `config suggest` reports when their section is there but they are not: (key, default shown)
 ENTRIES = {
@@ -642,6 +666,7 @@ def sections(*, backend: str = "sqlite", dsns: dict[str, str] | None = None,
     out["everything"] = EVERYTHING_EXAMPLE
     out["agents"] = AGENTS_EXAMPLE
     out["rollups"] = ROLLUPS_EXAMPLE
+    out["mounts"] = MOUNTS_EXAMPLE
     out["server"] = SERVER_EXAMPLE
     out["storage"] = STORAGE_EXAMPLE
     return out

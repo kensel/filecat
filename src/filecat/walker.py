@@ -98,7 +98,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-from . import backup, browse, cloudfiles, dbfiles, fsource, record, rollup
+from . import backup, browse, cloudfiles, dbfiles, fsource, mounts, record, rollup
 from .backends.base import Backend
 from .options import ScanOptions, is_unc
 from .resume import ResumeState
@@ -635,6 +635,24 @@ def walk_root(root: str, options: ScanOptions, backend: Backend, identifier: Any
     cancel = threading.Event()
     cleanup_failed = False
     rollup_pool: list[ThreadPoolExecutor] = []
+    declared_mounts = list(getattr(options, "mounts", None) or ())
+
+    def _mount_of(entry: Any, child_rel: str) -> tuple[str, str | None, str] | None:
+        """(source, fstype, via) when the child is a network mount: an agent said so
+        (kind "mount"), or a [[mounts]] table names its catalog path (mounts.py)."""
+        if getattr(entry, "kind", None) == "mount":
+            m = getattr(entry, "mount", None) or {}
+            return str(m.get("source") or ""), m.get("fstype"), "agent"
+        if declared_mounts:
+            d = mounts.declared(declared_mounts, record.join_root(root, child_rel))
+            if d is not None:
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    is_dir = False
+                if is_dir:
+                    return d.source, d.fstype, "config"
+        return None
 
     try:
         if source is not None and (own_plan or not source.configured):
@@ -749,6 +767,8 @@ def walk_root(root: str, options: ScanOptions, backend: Backend, identifier: Any
             return None
         child_rel = f"{parent_rel}/{entry.name}" if parent_rel else entry.name
         child_abs = join(path, child_rel)
+        if _mount_of(entry, child_rel) is not None:
+            return None         # a mounted share is recorded, never listed
         if exclude and excluded(exclude, child_abs, record.join_root(root, child_rel)):
             return None
         if plan.python_side and plan.classify(
@@ -1086,6 +1106,28 @@ def walk_root(root: str, options: ScanOptions, backend: Backend, identifier: Any
                     doc = record.new_document(root, child_rel, kind="unknown", name=name)
                     record.add_error(doc, "stat", e)
                     had_errors = True
+                    backend.put(doc)
+                    frame.idx += 1
+                    continue
+
+                mounted = _mount_of(entry, child_rel)
+                if mounted is not None:
+                    # another machine's share mounted here: one link record, never walked
+                    mtime_ns, ctime_ns = stat_times(st)
+                    doc = record.new_document(root, child_rel, kind="link", size=0,
+                                               mtime_ns=mtime_ns, ctime_ns=ctime_ns, name=name)
+                    src, fstype, via = mounted
+                    doc["probe"] = mounts.probe(src, fstype, mounts.source_unc(src, options.agents), via)
+                    _apply_unc(doc, unc)
+                    prev = frame.stored.get(child_rel)
+                    if prev is not None and prev.get("kind") == "dir":
+                        # an earlier scan walked it: what it recorded beneath is the other share's
+                        beneath = _stored_rel_paths(backend, root, dir=child_rel,
+                                                    depth=len(child_rel.split("/")))
+                        if beneath:
+                            backend.drop_many(root, beneath)
+                            if progress:
+                                progress(child_abs, len(beneath), "dropped")
                     backend.put(doc)
                     frame.idx += 1
                     continue

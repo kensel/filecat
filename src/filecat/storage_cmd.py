@@ -104,7 +104,7 @@ def _links(args: Any) -> int:
     summary = None
     if checked:
         # agent snapshots come last, so they replace a manual host of the same name
-        snaps = [*storage.hosts, *files]
+        snaps = topology.add_mounts([*storage.hosts, *files], storage.mounts)
         res = topology.resolve(snaps, manual=storage.links)
         summary = topology.physical_summary(snaps, res.links, res.unresolved)
     mine = {r.consumer or topology.parse_ref(r.link.from_ref) for r in res.manual} if res else set()

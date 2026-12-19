@@ -123,8 +123,9 @@ def build(backend: Backend, config_path: str | None = None, now: datetime | None
     except config.ConfigError as exc:       # a broken file after startup: show the snapshots, say why
         storage, agents, problem = config.StorageConfig(), [], str(exc)
     hosts = _hosts(backend, storage)
-    topos = {t.key: t for t, _, _ in hosts}
-    snaps = [t for t, _, _ in hosts]
+    snaps = topology.add_mounts([t for t, _, _ in hosts], storage.mounts)   # [[mounts]] as mount nodes
+    hosts = [(t, src, doc) for t, (_, src, doc) in zip(snaps, hosts)]
+    topos = {t.key: t for t in snaps}
     res = topology.resolve(snaps, manual=storage.links)
     guests = topology.guest_servers(snaps, res.links)
     by_unc = {_unc_key(t.unc_server): t for t in snaps}

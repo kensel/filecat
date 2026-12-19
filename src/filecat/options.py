@@ -51,6 +51,7 @@ class ScanOptions:
     exclude: list[str] = field(default_factory=list)  # folders/files not walked (walker.excluded)
     check_only: bool = False            # preflight (open each root, account) and stop
     agents: list[Any] = field(default_factory=list)  # config.AgentConfig: filecat-agent hosts (fsource.pick)
+    mounts: list[Any] = field(default_factory=list)  # mounts.Mount: [[mounts]] folders recorded as one link, never walked
     agent: str | None = None            # --agent NAME: use that agent for the roots it covers
     no_agent: bool = False              # --no-agent: read every root over SMB, whatever agents are configured
     agent_fallback: bool = False        # --agent-fallback: an unreachable agent's roots are read over SMB

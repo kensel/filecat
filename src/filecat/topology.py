@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator
 
 VERSION = 1
-TYPES = ("disk", "group", "pool", "volume", "share", "lun", "vdisk", "vm")
+TYPES = ("disk", "group", "pool", "volume", "share", "lun", "vdisk", "vm", "mount")
 LINK_TYPES = ("disk", "lun", "vdisk")   # nodes that can consume or provide a block device
 # type -> types its `parent` may have; None (no parent) is always allowed unless REQUIRES_PARENT.
 PARENT_TYPES: dict[str, tuple[str, ...]] = {
@@ -53,6 +53,7 @@ PARENT_TYPES: dict[str, tuple[str, ...]] = {
     "lun": ("pool", "volume"),
     "vdisk": ("pool", "volume"),
     "vm": (),
+    "mount": ("share", "volume"),  # another machine's share mounted in a folder of this host (0.2.7)
 }
 REQUIRES_PARENT = ("group", "share")
 ROLES = ("data", "parity", "spare", "log", "cache", "special", "dedup", "boot")
@@ -109,10 +110,10 @@ class Node:
     members: list[dict[str, Any]] = field(default_factory=list)  # [{"disk": id, "role": "data"}]
     kind: str | None = None             # lun: iscsi, zvol, lv, file; pool: lvm_thin ...
     mount: str | None = None            # volume
-    fs_type: str | None = None          # volume
-    device: str | None = None           # volume
-    path: str | None = None             # share: the folder on the host; lun/vdisk: backing file or dir
-    unc: str | None = None              # share: the catalog root, \\server\Share
+    fs_type: str | None = None          # volume, mount (nfs4, cifs ...)
+    device: str | None = None           # volume; mount: its source (nas-b:/volume1/Music, //nas-b/Music)
+    path: str | None = None             # share: the folder on the host; lun/vdisk: backing file or dir; mount: the mount point
+    unc: str | None = None              # share: the catalog root, \\server\Share; mount: the folder's catalog path
     protocols: list[str] = field(default_factory=list)   # share: smb, nfs
     vm: dict[str, Any] | None = None    # vdisk: {"id", "name"} of the VM it is attached to (a vm node's id)
     attached: bool | None = None        # vdisk: False for an image-library template
@@ -781,6 +782,16 @@ def resolve(snapshots: Iterable[Topology], overrides: dict[str, str] | None = No
                 want = next((f"{k}:{v}" for k, v in _keys(node) if k in _CONSUMER_KINDS), None)
                 unresolved[me] = Unresolved(me, "no provider found", want)
 
+    for host, topo in topos.items():
+        for node in topo.nodes.values():
+            if node.type == "mount":
+                me = (host, node.id)
+                link, problem = _mount_link(topos, host, node)
+                if link is not None:
+                    links[me] = link
+                else:
+                    unresolved[me] = Unresolved(me, problem or "no share found", node.device)
+
     conflicts: list[Conflict] = []
     results: list[ManualResult] = []
     for ml, (fref, tref) in zip(wanted, refs):
@@ -813,6 +824,62 @@ def resolve(snapshots: Iterable[Topology], overrides: dict[str, str] | None = No
         else:
             results.append(ManualResult(ml, "resolved", me, provider))
     return Resolution(list(links.values()), list(unresolved.values()), conflicts, results)
+
+
+def share_unc(topo: Topology, node: Node) -> str | None:
+    """A share's catalog root: its own `unc`, else `<unc_server>\\<name>`."""
+    if node.unc:
+        return node.unc
+    return f"{topo.unc_server}\\{node.name}" if node.name else None
+
+
+def _mount_link(topos: dict[str, Topology], host: str, node: Node) -> tuple[Link | None, str | None]:
+    """The share on another host that a `mount` node's source is (its `unc:` match key, the
+    catalog path of the source): the share whose catalog root is that path or holds it."""
+    want = next((v for k, v in _keys(node) if k == "unc"), None)
+    if want is None:
+        return None, "the mount's source has no UNC form; declare it in [[mounts]] with a \\\\server\\share source"
+    w = want.rstrip("\\").casefold()
+    found: list[tuple[Key, Node]] = []
+    for h, t in topos.items():
+        if h == host:
+            continue
+        for n in t.of_type("share"):
+            u = (share_unc(t, n) or "").rstrip("\\").casefold()
+            if u and (w == u or w.startswith(u + "\\")):
+                found.append(((h, n.id), n))
+    if len(found) == 1:
+        return Link((host, node.id), found[0][0], "mount", f"unc:{want}"), None
+    if found:
+        return None, "ambiguous: matches " + ", ".join(f"{k[0]}/{k[1]}" for k, _ in found)
+    return None, f"no host snapshot has the share {want}"
+
+
+def add_mounts(snapshots: Iterable[Topology], declared: Iterable[Any]) -> list[Topology]:
+    """`snapshots` with a `mount` node for each declared mount (mounts.Mount plus `unc`, its
+    source's catalog path) on the host whose unc_server is the mount's server, under the
+    share that holds it. A mount the host's snapshot already has (by its catalog path) is
+    left as collected. Snapshots are copied, never changed."""
+    out = list(snapshots)
+    for m in declared:
+        server = "\\\\" + m.path.lstrip("\\").split("\\", 1)[0]
+        for i, t in enumerate(out):
+            if t.unc_server.casefold() != server.casefold():
+                continue
+            if any(n.type == "mount" and (n.unc or "").casefold() == m.path.casefold() for n in t.nodes.values()):
+                break
+            parent = None
+            for n in t.of_type("share"):
+                u = (share_unc(t, n) or "").casefold()
+                if u and m.path.casefold().startswith(u + "\\"):
+                    parent = n.id
+            node = Node(id="mount:" + m.path.casefold(), type="mount", name=m.path.rsplit("\\", 1)[-1],
+                        parent=parent, unc=m.path, device=m.source, fs_type=m.fstype,
+                        match=[f"unc:{m.unc}"] if getattr(m, "unc", None) else [],
+                        platform={"filecat": {"declared": True}})
+            out[i] = dataclasses.replace(t, nodes={**t.nodes, node.id: node})
+            break
+    return out
 
 
 def _consumer_of(topo: Topology, node: Node) -> tuple[Node | None, str | None]:
