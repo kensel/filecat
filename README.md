@@ -702,6 +702,17 @@ Imported files have size and times but no hash, kind, or type yet. `filecat enri
   mapped drive while keeping the recorded root. `--limit N` and `--kind unknown`
   narrow a run. A file whose size or mtime changed since the import is
   remeasured in full.
+* Unreachable roots are skipped, with a line each at the end. A credential
+  error on a root (wrong password, conflicting credentials, account locked:
+  Windows keeps one set of credentials per server) skips every other root of
+  that server untried, reported as one line listing them. A root that starts
+  failing partway, because a session dropped or the NAS restarted, is given up
+  after 3 files in a row fail with a credential or network error; its other
+  files are left unread, and none of them is marked missing or broken. Access
+  denied is about one file and never stops a root, so a changed ACL on a few
+  files does not skip the rest. Errors show the Windows code and message
+  (`[WinError 1326] The user name or password is incorrect`), not the bare
+  `[Errno 22] Invalid argument` Python reports for codes it does not know.
 
 ## Disk images
 
