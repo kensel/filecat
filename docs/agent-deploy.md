@@ -121,7 +121,7 @@ connections on each agent. Labels and counters only: no path is ever in the log 
 
 ```sh
 /usr/local/filecat-agent/filecat-agent
-# filecat-agent 0.2.5 listening on 0.0.0.0:9876
+# filecat-agent 0.2.6 listening on 0.0.0.0:9876
 # cert_sha256 a436cafae7aa...
 # generated a new certificate: /usr/local/filecat-agent/filecat-agent.crt; paste cert_sha256 into filecat.toml
 # allowed_roots (default) /volume*:/proc:...
@@ -220,6 +220,11 @@ on every machine that writes to the catalog, then run `filecat search reindex` o
 made before 0.2.5 to fill the name index (on a large one it also builds it). Searches stay correct,
 but slow, until it has run. An older `filecat` that scans into the catalog afterwards stores records
 without the indexed name, and a running viewer can miss them: update it, then run the reindex again.
+
+**To 0.2.6**: the agent behaves exactly as 0.2.3 to 0.2.5 (same protocol, allowlist and deny
+list hashes), so updating it is optional. The changes are in `filecat` itself (`dupes --images`
+and `--disk`, `enrich` giving up on unreachable servers); disk images probed before 0.2.6 have
+no disk or partition GUIDs until `filecat enrich --what probe --force --kind disk` runs.
 
 ## 9. Scheduled work: `filecat server`
 
