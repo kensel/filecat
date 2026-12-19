@@ -689,6 +689,16 @@ def test_sql_server_positions_count_utf16_units():
     assert "substr(rel_path, 3)" in sql_facets(q, "folder", SQLITE)[0]
 
 
+def test_sql_server_compares_paths_by_code_point():
+    """SQL Server's older default collations give an emoji no weight: a path test there must use the
+    binary collation, or `path:🎉` finds nothing (CHARINDEX skips the emoji) and '' equals '🎉'."""
+    from filecat.browse import MSSQL, POSTGRES, sql_where
+    where = sql_where({"path": "\U0001f389"}, MSSQL, None)[0]
+    assert "rel_path COLLATE Latin1_General_BIN2 = ?" in where
+    assert "CHARINDEX(?, rel_path COLLATE Latin1_General_BIN2) = 1" in where
+    assert "COLLATE" not in sql_where({"path": "a"}, POSTGRES, None)[0]
+
+
 def test_facets_below_a_folder_with_an_emoji(fbe):
     fbe.put(doc(NAS, "\U0001f389/sub/x.txt", 3, kind="text"))
     fbe.flush()

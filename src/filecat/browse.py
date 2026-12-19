@@ -255,13 +255,16 @@ class Dialect:
     language-aware collation (which skips punctuation and folds case).
     nulls_high: the server sorts NULL above every value (Postgres), so
     ORDER BY must say NULLS FIRST/LAST to keep it lowest, as Python's
-    missing-is-0 sort and the other servers do.
+    missing-is-0 sort and the other servers do. exact: suffix for an exact text
+    comparison where the default collation is not one (SQL Server's older
+    collations give an emoji no weight, so 'x' = 'x🎉' and CHARINDEX skips it).
     """
 
     def __init__(self, ph: str, substr: Callable[[str, str], str], left: Callable[[str, str], str],
                  instr: Callable[[str, str], str], lower: str, has_errors: str,
                  byte_ranges: bool = False, collate: str = "", nulls_high: bool = False,
-                 ilike: str | None = None, brackets: bool = False, utf16: bool = False) -> None:
+                 ilike: str | None = None, brackets: bool = False, utf16: bool = False,
+                 exact: str = "") -> None:
         self.ph, self.substr, self.left, self.instr = ph, substr, left, instr
         self.lower, self.has_errors, self.byte_ranges = lower, has_errors, byte_ranges
         self.collate, self.nulls_high = collate, nulls_high
@@ -269,6 +272,7 @@ class Dialect:
         # LOWER(col) LIKE LOWER(?); brackets: `[` is a LIKE wildcard there and gets escaped
         self.ilike, self.brackets = ilike, brackets
         self.utf16 = utf16      # positions count UTF-16 units: an emoji is two (SQL Server's default collations)
+        self.exact = exact
 
     def length(self, text: str) -> int:
         """len(text) as this server counts it, for the positions of substr and instr."""
@@ -291,10 +295,11 @@ POSTGRES = Dialect("%s", lambda e, p: f"substr({e}, {p})", lambda e, n: f"substr
 MYSQL = Dialect("%s", lambda e, p: f"SUBSTRING({e}, {p})", lambda e, n: f"SUBSTRING({e}, 1, {n})",
                 lambda e, n: f"LOCATE({n}, {e})",
                 "LOWER", "JSON_CONTAINS_PATH(document, 'one', '$.errors')", collate=" COLLATE utf8mb4_bin")
+_BIN2 = " COLLATE Latin1_General_BIN2"     # code points (non-SC: positions in UTF-16 units), case-sensitive
 MSSQL = Dialect("?", lambda e, p: f"SUBSTRING({e}, {p}, 4000)", lambda e, n: f"SUBSTRING({e}, 1, {n})",
-                lambda e, n: f"CHARINDEX({n}, {e})",
-                "LOWER", "JSON_QUERY(document, '$.errors') IS NOT NULL", collate=" COLLATE Latin1_General_BIN2",
-                brackets=True, utf16=True)
+                lambda e, n: f"CHARINDEX({n}, {e}{_BIN2})",
+                "LOWER", "JSON_QUERY(document, '$.errors') IS NOT NULL", collate=_BIN2,
+                brackets=True, utf16=True, exact=_BIN2)
 
 
 def sql_where(q: Query, d: Dialect, root_id_value: str | None,
@@ -390,7 +395,7 @@ def _search_where(q: Query, d: Dialect, add: Callable[..., None], name_lc: bool 
         if d.byte_ranges:
             add(f"(rel_path = {ph} OR (rel_path >= {ph} AND rel_path < {ph}))", p, p + "/", p + "0")
         else:
-            add(f"(rel_path = {ph} OR {d.instr('rel_path', ph)} = 1)", p, p + "/")
+            add(f"(rel_path{d.exact} = {ph} OR {d.instr('rel_path', ph)} = 1)", p, p + "/")
 
 
 def sql_facets(q: Query, by: str, d: Dialect, name_lc: bool = False) -> tuple[str, list[Any]]:
