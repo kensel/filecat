@@ -429,6 +429,80 @@ impl TrimSlash for Vec<u8> {
     }
 }
 
+// --- network mounts --------------------------------------------------------------------------------------
+/// File system types that bring another machine's files in: a `list_dir` with `mounts` reports a
+/// directory mounted with one of them as a `mount` entry instead of a `dir`.
+pub fn is_network_fs(fstype: &str) -> bool {
+    matches!(fstype, "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs") || fstype.starts_with("fuse.")
+}
+
+/// Where a mounted file system comes from: `nas-b:/volume1/Music`, `//nas-b/Music`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MountPoint {
+    pub source: String,
+    pub fstype: String,
+}
+
+/// Network mounts by mount point bytes, as the agent's own mount namespace shows them.
+pub type MountTable = HashMap<Vec<u8>, MountPoint>;
+
+/// `\040`-style octal escapes of /proc/mounts and mountinfo, as bytes.
+pub fn unescape_octal(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)) {
+            out.push(((b[i + 1] - b'0') << 6) | ((b[i + 2] - b'0') << 3) | (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The network mounts of a `mountinfo` text, else (no usable line in it) of a `/proc/mounts`
+/// text. A later mount on the same point hides an earlier one, so the last line for a point
+/// decides, whatever its type.
+pub fn network_mounts(mountinfo: Option<&str>, mounts: Option<&str>) -> MountTable {
+    let mut all: HashMap<Vec<u8>, MountPoint> = HashMap::new();
+    if let Some(t) = mountinfo {
+        for line in t.lines() {
+            if let Some((left, right)) = line.split_once(" - ") {
+                let l: Vec<&str> = left.split(' ').collect();
+                let r: Vec<&str> = right.split(' ').collect();
+                if l.len() > 4 && r.len() >= 2 {
+                    let source = String::from_utf8_lossy(&unescape_octal(r[1])).into_owned();
+                    all.insert(unescape_octal(l[4]), MountPoint { source, fstype: r[0].to_string() });
+                }
+            }
+        }
+    }
+    if all.is_empty() {
+        if let Some(t) = mounts {
+            for line in t.lines() {
+                let p: Vec<&str> = line.split(' ').collect();
+                if p.len() >= 3 {
+                    let source = String::from_utf8_lossy(&unescape_octal(p[0])).into_owned();
+                    all.insert(unescape_octal(p[1]), MountPoint { source, fstype: p[2].to_string() });
+                }
+            }
+        }
+    }
+    all.retain(|_, m| is_network_fs(&m.fstype));
+    all
+}
+
+/// The agent's mount table: `/proc/self/mountinfo`, else `/proc/mounts` (read directly, as the
+/// btrfs argument check does; no process is started).
+pub fn read_mount_table() -> MountTable {
+    let mi = std::fs::read_to_string("/proc/self/mountinfo").ok();
+    let m = if mi.is_some() { None } else { std::fs::read_to_string("/proc/mounts").ok() };
+    network_mounts(mi.as_deref(), m.as_deref())
+}
+
 // --- list_dir --------------------------------------------------------------------------------------------
 enum Why {
     None,
@@ -508,7 +582,14 @@ fn classify(policy: &Policy, parent_host: &Path, kid: &Kid, vpath: &[u8], subjec
 }
 
 pub fn list_dir(scope: &Scope, policy: &Policy, sums: &Sums, stats: &Counters, req: &Obj, send: Emit) -> R<Value> {
+    list_dir_with(scope, policy, sums, stats, req, send, &mut read_mount_table)
+}
+
+/// `list_dir` with the mount table from `mount_table`, read at most once and only when the
+/// request asks for `mounts` and a child directory is on another `dev` than the listed one.
+pub fn list_dir_with(scope: &Scope, policy: &Policy, sums: &Sums, stats: &Counters, req: &Obj, send: Emit, mount_table: &mut dyn FnMut() -> MountTable) -> R<Value> {
     let path = req_path(req)?;
+    let want_mounts = opt_bool(req, "mounts", false)?;
     let res = scope.resolve(&path)?;
     let dst = std::fs::metadata(&res.host)?;
     if !dst.is_dir() {
@@ -574,10 +655,18 @@ pub fn list_dir(scope: &Scope, policy: &Policy, sums: &Sums, stats: &Counters, r
         }
     }
 
+    let mut table: Option<MountTable> = None;
     for k in kids.iter().filter(|k| k.tag.is_none()) {
         let st = stat_of(&k.meta);
         let mut o = Obj::new();
         o.insert("kind".into(), json!(kind_of(k.meta.file_type())));
+        if want_mounts && k.is_dir && st.dev != dst.dev() {
+            let t = table.get_or_insert_with(&mut *mount_table);
+            if let Some(mp) = t.get(k.path.as_os_str().as_bytes()) {
+                o.insert("kind".into(), json!("mount"));
+                o.insert("mount".into(), json!({"source": mp.source, "fstype": mp.fstype}));
+            }
+        }
         o.insert("size".into(), json!(st.size));
         o.insert("allocated_size".into(), json!(st.blocks * 512));
         o.insert("ino".into(), json!(st.ino));
@@ -883,6 +972,79 @@ mod tests {
         let guard_id = req(json!({"path": t.to_string_lossy(), "progress_ms": 1, "id": "p1"}));
         // progress_ms is raised to 500 ms, so a short walk finishes without a write: still ok
         assert!(sum_subtree(&f.scope, &Policy::default(), &sums, &Counters::default(), &guard_id, &mut fail).is_ok());
+    }
+
+    #[test]
+    fn network_mounts_are_parsed_from_mountinfo_or_mounts() {
+        let mi = "21 1 0:20 / /volume1 rw,relatime shared:1 - btrfs /dev/mapper/cachedev_0 rw\n\
+                  40 21 0:44 / /volume1/Media/Music rw,relatime shared:9 - nfs4 nas-b:/volume1/Music rw,vers=4.1\n\
+                  41 21 0:45 / /volume1/Shared\\040Media/TV rw - cifs //nas-b/TV\\040Shows rw\n\
+                  42 21 0:46 / /volume1/x rw - fuse.sshfs me@host:/data rw\n\
+                  43 21 0:47 / /volume1/x rw - btrfs /dev/sdb1 rw\n\
+                  44 21 0:48 / /volume1/@sub rw - btrfs /dev/mapper/cachedev_0 rw\n";
+        let t = network_mounts(Some(mi), None);
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert_eq!(t[&b"/volume1/Media/Music".to_vec()], MountPoint { source: "nas-b:/volume1/Music".into(), fstype: "nfs4".into() });
+        assert_eq!(t[&b"/volume1/Shared Media/TV".to_vec()], MountPoint { source: "//nas-b/TV Shows".into(), fstype: "cifs".into() });
+        // /volume1/x was an sshfs mount, hidden by a later btrfs mount on the same point
+        assert!(!t.contains_key(b"/volume1/x".as_slice()));
+        let m = "/dev/md0 / ext4 rw 0 0\nnas-b:/volume1/Movies /volume1/Media/Movies nfs rw,vers=3 0 0\n";
+        let t = network_mounts(None, Some(m));
+        assert_eq!(t[&b"/volume1/Media/Movies".to_vec()].fstype, "nfs");
+        assert!(network_mounts(Some(""), Some(m)).len() == 1, "an empty mountinfo falls back to mounts");
+        for (fs, net) in [("nfs", true), ("nfs4", true), ("cifs", true), ("smb3", true), ("fuse.rclone", true), ("btrfs", false), ("fuseblk", false), ("ext4", false)] {
+            assert_eq!(is_network_fs(fs), net, "{fs}");
+        }
+    }
+
+    /// A child directory on another `dev` that the mount table calls a network mount is a `mount`
+    /// entry when the request asks; without `mounts`, or on the same `dev` (a btrfs subvolume
+    /// or bind mount the table does not list as network), it stays a `dir`. /sys/fs/cgroup is a
+    /// real mount point on another `dev` on Linux hosts and CI runners; the table is the test's.
+    #[test]
+    fn list_dir_reports_a_network_mount_only_when_asked() {
+        let parent = Path::new("/sys/fs");
+        let mp = parent.join("cgroup");
+        let (Ok(pm), Ok(cm)) = (std::fs::metadata(parent), std::fs::symlink_metadata(&mp)) else {
+            eprintln!("no /sys/fs/cgroup here: skipped");
+            return;
+        };
+        if pm.dev() == cm.dev() || !cm.is_dir() {
+            eprintln!("/sys/fs/cgroup is not a mount point here: skipped");
+            return;
+        }
+        let scope = Scope::new(vec!["/sys/fs".into()], RootsSource::Env, None).unwrap();
+        let mut reads = 0;
+        let mut table = || {
+            reads += 1;
+            let mut t = MountTable::new();
+            t.insert(b"/sys/fs/cgroup".to_vec(), MountPoint { source: "nas-b:/volume1/Music".into(), fstype: "nfs4".into() });
+            t
+        };
+        let sums = Sums::default();
+        let r = list_dir_with(&scope, &Policy::default(), &sums, &Counters::default(), &req(json!({"path": "/sys/fs", "mounts": true})), &mut nosend(), &mut table).unwrap();
+        let e = r["entries"].as_array().unwrap().iter().find(|e| e["name"] == "cgroup").unwrap().clone();
+        assert_eq!(e["kind"], "mount");
+        assert_eq!(e["mount"], json!({"source": "nas-b:/volume1/Music", "fstype": "nfs4"}));
+        assert_ne!(e["dev"], r["dev"]);
+        // without the option: today's reply, and the table is never read
+        let r = list_dir_with(&scope, &Policy::default(), &sums, &Counters::default(), &req(json!({"path": "/sys/fs"})), &mut nosend(), &mut || panic!("read without mounts")).unwrap();
+        let e = r["entries"].as_array().unwrap().iter().find(|e| e["name"] == "cgroup").unwrap().clone();
+        assert_eq!(e["kind"], "dir");
+        assert!(e.get("mount").is_none());
+        // a different dev the table does not list (a subvolume, a local mount) stays a dir
+        let r = list_dir_with(&scope, &Policy::default(), &sums, &Counters::default(), &req(json!({"path": "/sys/fs", "mounts": true})), &mut nosend(), &mut MountTable::new).unwrap();
+        let e = r["entries"].as_array().unwrap().iter().find(|e| e["name"] == "cgroup").unwrap().clone();
+        assert_eq!(e["kind"], "dir");
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn list_dir_does_not_read_the_mount_table_when_no_child_changes_dev() {
+        let f = fx("nomount");
+        std::fs::create_dir_all(f.root.join("sub")).unwrap();
+        let r = list_dir_with(&f.scope, &Policy::default(), &Sums::default(), &Counters::default(), &req(json!({"path": f.root.to_string_lossy(), "mounts": true})), &mut nosend(), &mut || panic!("table read")).unwrap();
+        assert_eq!(r["entries"][0]["kind"], "dir");
     }
 
     #[test]

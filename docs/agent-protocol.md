@@ -251,17 +251,42 @@ rollups can take minutes: it accepts `progress_ms`, `deadline_ms` and `id`
 the reply also carries `suggest: [{"tag": "[CACHE]", "matched": 3}]` for the
 directory (counts, never names).
 
+`mounts: true` (**new in 0.2.7**, optional, default false) asks the agent to
+report network mounts: a child directory whose `dev` differs from the listed
+directory's and whose mount point the agent's `/proc/self/mountinfo` (else
+`/proc/mounts`; read directly, no command is run) lists with the file system
+type `nfs`, `nfs4`, `cifs`, `smb3`, `smbfs` or `fuse.*` is listed with
+`kind: "mount"` and a `mount` object instead of `kind: "dir"`. Only the last
+mount on a mount point counts (a later local mount hides an earlier network
+one). Every other change of `dev` stays a `dir`: Btrfs subvolumes (every DSM
+shared folder), bind mounts, local disks. The mount table is read once per
+request, and only when a child directory is on another `dev`. Without the
+option the reply is what it always was. An agent older than 0.2.7 does not
+know the field and ignores it, so a client that sends it gets plain `dir`
+entries from such an agent and walks the mount as before. The client does not
+list a `mount` entry: it records it as one link to the share it comes from
+(docs/scanning.md, section 7).
+
+```json
+{"cmd": "list_dir", "path": "/volume1/Media", "mounts": true}
+{"ok": true, "path": "/volume1/Media", "dev": 47, ..., "entries": [
+  {"name": "Music", "kind": "mount", "size": 4096, "allocated_size": 4096, "ino": 2, "dev": 52,
+   "nlink": 6, "mtime_ns": 1761001200000000000, "ctime_ns": 1700000000000000000,
+   "mount": {"source": "nas-b:/volume1/Music", "fstype": "nfs4"}}, ...]}
+```
+
 An entry:
 
 | Field | Meaning |
 |---|---|
 | `name` | the file name (the byte-string rule applies; `name_b64` when needed) |
-| `kind` | `file`, `dir`, `link`, `rollup`, or `other` (socket, FIFO, device: record it, never open it) |
+| `kind` | `file`, `dir`, `link`, `rollup`, `mount` (only when the request asks for `mounts`), or `other` (socket, FIFO, device: record it, never open it) |
 | `size` | `st_size`; for a link the link's own size; for a rollup the tag's `total_size` |
 | `allocated_size` | `st_blocks * 512`, the space actually used (a sparse file's is smaller than `size`) |
 | `ino`, `dev`, `nlink` | from `lstat`; 0, the directory's `dev` and 1 for a rollup. Hard links share `(dev, ino)`; the client deduplicates |
 | `mtime_ns`, `ctime_ns` | see Timestamps; for a rollup both are the newest mtime of a non-directory inside (0 when none) |
 | `link_target` | links only: `readlink` text (byte-string rule: `link_target_b64`) |
+| `mount` | mounts only (**new in 0.2.7**): `{"source": "nas-b:/volume1/Music", "fstype": "nfs4"}`, the source and file system type as the mount table has them (octal escapes such as `\040` decoded; a source that is not UTF-8 is sent lossily). The numeric fields are the mount point's own `lstat`: the root of the mounted file system |
 | `rollup` | rollups only: the summary below (optionally `rule`: the id of the first rule that folded something in, or `"marker"` or `"sticky"`; the client records it as `rollup.rule`) |
 | `error` | `{"code": "...", "message": "..."}` when the entry could not be `lstat`ed |
 | `attributes` | **Windows agents only** (left out elsewhere): the file's attribute bits from `GetFileAttributesW` / `FindFirstFileW`, as a number, for files and directories. Python reads the recall bits as `cloudfiles.py` does ([below](#cloud-placeholders-windows)) |

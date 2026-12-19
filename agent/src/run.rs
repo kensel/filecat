@@ -160,19 +160,7 @@ fn plain_path(kind: ArgKind, arg: &str) -> R<()> {
 
 /// `\040`-style octal escapes of /proc/mounts and mountinfo.
 fn unescape_mount(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)) {
-            out.push(((b[i + 1] - b'0') << 6) | ((b[i + 2] - b'0') << 3) | (b[i + 3] - b'0'));
-            i += 4;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy(&crate::walk::unescape_octal(s)).into_owned()
 }
 
 /// The btrfs mount points of a `mountinfo` or `mounts` text.

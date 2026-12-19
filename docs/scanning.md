@@ -116,6 +116,7 @@ A public key, a certificate, a CSR or a PGP public block is hashed as usual.
 A key that follows something else in the file (a certificate first, as in a
 combined PEM) is not found, and neither is a key in a UTF-16 file. The size
 and times stay in the record, and a rollup still counts these files.
+| **Another machine's share mounted in a folder** (NFS, SMB, fuse; found by an agent 0.2.7 or later, or declared in `[[mounts]]`) | the folder only, `kind: link` with `probe.mount`; not walked ([section 7](#7-mounted-folders-and-hard-linked-files)) | scan the source share |
 | Skipped and excluded paths | not recorded | `--no-default-skips`; remove the `exclude` |
 | Unchanged files on a rerun | the old record is kept | `--force` |
 
@@ -336,6 +337,101 @@ in progress, so a merge that was killed is finished by running the command again
 (without verifying again, since half-moved roots no longer compare), and a
 finished merge run twice moves nothing. Dropped-record entries of OLD are left to
 expire (`--keep-dropped`).
+
+## 7. Mounted folders and hard-linked files
+
+### A share mounted inside another share
+
+A NAS can mount another machine's share in one of its own folders: an NFS or
+SMB mount, a DSM remote folder, an rclone or sshfs mount. Say `nas-main`
+mounts `nas-b:/volume1/Music` at `/volume1/Media/Music`. Walked like any
+folder, `nas-b`'s files would be catalogued twice, once under
+`\\nas-main\Media\Music` and once under `\\nas-b\Music` when that share is
+scanned, and every total that adds the two roots would count them twice.
+
+A scan records the mount point as **one record** and does not go below it
+(`mounts.py`):
+
+| field | value |
+|---|---|
+| `kind` | `link`, as a junction or symlink is recorded; `size` 0 |
+| `probe.mount` | `{"source": "nas-b:/volume1/Music", "fstype": "nfs4", "unc": "\\\\nas-b\\Music", "via": "agent"}` (`via` is `agent` or `config`) |
+| `probe.link_target` | the `unc`: the catalog root the files are recorded under when that share is scanned |
+
+A rescan that finds a mount where an earlier scan walked a folder moves what
+that scan recorded beneath it to the dropped store, as for a vanished folder.
+
+**Through an agent (0.2.7 or later)** the agent finds mounts itself: `list_dir`
+asks with `mounts: true`, and a child directory on another `dev` than its
+parent whose file system is `nfs`, `nfs4`, `cifs`, `smb3`, `smbfs` or `fuse.*`
+(read from the agent's `/proc/self/mountinfo`) comes back as `kind: "mount"`
+with its source. Every other change of `dev` is a folder as before: Btrfs
+subvolumes (each DSM shared folder and snapshot is one), bind mounts, local
+disks. An older agent ignores the option and walks the mount like a folder,
+so update the agent on a host that mounts other machines' shares, or declare
+the mounts as below.
+
+**Over SMB** Windows cannot tell a mounted folder from a plain one. Samba
+reports the mount point as a directory, gives every file in a share the same
+volume serial number (one per share, not per file system), and its file ids
+are the server's inode numbers, which say nothing about which file system they
+come from. So the mounts are declared in filecat.toml; the declaration applies
+to SMB scans and to agent scans alike:
+
+```toml
+[[mounts]]
+path = '\\nas-main\Media\Music'     # the folder, as the catalog names it
+source = 'nas-b:/volume1/Music'     # or '\\nas-b\Music', '//nas-b/Music'
+fstype = "nfs"                      # optional, kept in the record
+```
+
+`path` is a folder inside a share (or an absolute local path, for a local
+scan). The source becomes the catalog path `\\nas-b\Music`: an SMB source as
+written; an NFS `server:/path` through the `[[agents]]` entry for that server
+(by name, host or alias; its share map), else by Synology's layout, where
+`/volumeN/<share>/rest` is `\\server\<share>\rest`. A source with no UNC form
+(an sshfs mount, an export outside `/volumeN`) is recorded without `unc`.
+Scan the source share itself to catalogue its files, once.
+
+The storage topology shows the same thing as an edge: a `mount` node on the
+host that mounts, linked to the `share` node of the host it comes from
+(docs/storage-topology.md, section 5).
+
+### Hard-linked files
+
+A hard link is one file with several names: the data is stored once, and
+deleting one name leaves the file to the others. Tools use them to avoid
+copies. `uv`, for example, keeps downloaded packages and Python builds in one
+cache folder and hard-links them into every virtual environment on the same
+drive, so ten environments with the same packages take the space once. Across
+drives or partitions a hard link is impossible, and `uv` copies instead. A
+catalog of such a tree holds many names of one file and some true copies,
+and only the copies take extra space.
+
+What a record knows:
+
+| scan | `ino`, `dev` | `nlink` |
+|---|---|---|
+| through an agent | the inode and device (`lstat`) | the real link count |
+| SMB or local (0.2.7 and later) | the file id and volume serial number of the opened file (`os.fstat` on the handle the head is read from; no extra request) | NTFS and POSIX: the real count. **Over SMB, Samba reports 1** even for a hard-linked file |
+
+So over SMB two names of one file have the same `ino` and `dev` (seen on a
+Synology share: one file id, `nlink` 1 on both names), but the link count does
+not say so.
+
+- **Totals** (the root index, `summary`, the aggregates, an agent's rollups
+  with `hardlink_names`) count the bytes of a file with `nlink` over 1 once
+  per `(dev, ino)`. Over SMB, where `nlink` is 1, every name is counted:
+  totals of a hard-linked tree scanned over SMB are high, and the same tree
+  through an agent is right. Rollups that filecat sums itself (SMB and local
+  scans) count every name too.
+- **`filecat dupes`** groups names by `(server, dev, ino)` whatever `nlink`
+  says (and the same size and mtime), so it tells hard links from copies over
+  SMB as well: a group that is only names of one file is not wasted space
+  (docs/dupes.md, "Hard links").
+- Records written before 0.2.7 by an SMB scan have no `ino`; a file that is not
+  opened (backup data listed only, a cloud placeholder) gets none either. A
+  `--force` rescan records it.
 
 ## Backup data and `enrich`
 

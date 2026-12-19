@@ -9,7 +9,9 @@ interpretation is here (docs/storage-topology.md section 3, docs/agent-allowlist
                                              stamp in its name gives each pool's md arrays with
                                              their RAID level, the member disks with model, serial,
                                              slot and bay, the volumes, and the SSD cache spaces
-    /proc/mounts, statfs <mount>             volumes and their totals, ro/rw as health
+    /proc/mounts, statfs <mount>             volumes and their totals, ro/rw as health; network
+                                             mounts (nfs, cifs, fuse.*) inside a shared folder
+                                             (a DSM remote folder) as mount nodes
     /sys/block/*, /sys/block/dm-*, /sys/fs/btrfs
                                              disks, the device-mapper chain, the btrfs UUID
     /proc/mdstat, mdadm --detail --scan      md arrays and their UUIDs; the pools too when there
@@ -40,6 +42,7 @@ import re
 from typing import Any
 
 from .. import topology
+from ..mounts import is_network_fs, source_unc
 from .common import Reader, finish, now_iso
 from .parse import (MAX_SPACE_XML, ST_RDONLY, fs_type_name, md_uuid, newest_space_history,
                     parse_blkid_export, parse_exports, parse_lvm_text, parse_mdadm_scan, parse_mdstat,
@@ -96,7 +99,7 @@ class _Collector:
         self.measure_shares = measure_shares
         self._smart_ver: Any = _UNASKED
         self.nodes: dict[str, list[dict[str, Any]]] = {k: [] for k in
-                                                      ("disk", "pool", "group", "volume", "share", "lun", "vm", "vdisk")}
+                                                      ("disk", "pool", "group", "volume", "share", "lun", "vm", "vdisk", "mount")}
 
     # --- small readers ---
     def num(self, path: str) -> int | None:
@@ -361,12 +364,13 @@ class _Collector:
             self.nodes["volume"].append(node)
 
         self.shares(volume_id)
+        self.network_mounts(mounts)
         self.block_storage_all(volume_id)
         host: dict[str, Any] = {"name": self.name, "unc_server": self.unc_server}
         os_name = self.os_name()
         if os_name:
             host["os"] = os_name
-        nodes = [n for kind in ("disk", "pool", "group", "volume", "share", "lun", "vm", "vdisk")
+        nodes = [n for kind in ("disk", "pool", "group", "volume", "share", "lun", "vm", "vdisk", "mount")
                  for n in self.nodes[kind]]
         return finish(PLATFORM, host, nodes, self.r, name="synology", collected_at=now)
 
@@ -785,6 +789,31 @@ class _Collector:
                 node["unc"] = f"{self.unc_server}\\{name}"
             node.update(path=path, protocols=["nfs"])
             self.nodes["share"].append(node)
+
+    def network_mounts(self, mounts: list[dict[str, Any]]) -> None:
+        """A mount node for each network file system mounted inside a shared folder: the share
+        a scan of this host would otherwise walk into and catalogue again. Its `unc` is the
+        folder's catalog path, `device` the source, and `match` `unc:<the source's catalog
+        path>` when it has one, which topology.resolve links to that share on its host."""
+        shares = sorted((n for n in self.nodes["share"] if n.get("path")),
+                        key=lambda n: len(n["path"]), reverse=True)
+        for m in mounts:
+            if not is_network_fs(m["type"]):
+                continue
+            point = m["mount"].rstrip("/")
+            share = next((n for n in shares if point.startswith(n["path"].rstrip("/") + "/")), None)
+            if share is None:
+                continue                            # outside every share: no scan reaches it
+            rest = point[len(share["path"].rstrip("/")) + 1:]
+            node: dict[str, Any] = {"id": "mount:" + point, "type": "mount", "parent": share["id"],
+                                    "name": rest.rsplit("/", 1)[-1], "path": point, "fs_type": m["type"],
+                                    "device": m["device"]}
+            if share.get("unc"):
+                node["unc"] = share["unc"] + "\\" + rest.replace("/", "\\")
+            unc = source_unc(m["device"])
+            if unc:
+                node["match"] = [f"unc:{unc}"]
+            self.nodes["mount"].append(node)
 
     # --- LUNs, VMM ---
     def lun_files(self, name: str, mounts: list[str], key: tuple[str, ...]

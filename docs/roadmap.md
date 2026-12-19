@@ -476,6 +476,28 @@ Everything does for one PC (e.g. `eve*.exe` on all NAS shares at once).
 - Moved to v0.2.7: the in-memory name table of `filecat server` (fast
   substring on every backend).
 
+## v0.2.7: mounted shares and hard links
+
+- [x] **Network mounts inside a share**: an agent `list_dir` with `mounts: true`
+  reports a child directory on another `dev` mounted as nfs, nfs4, cifs, smb3
+  or fuse.* as `kind: "mount"` with its source (Btrfs subvolumes and other
+  `dev` changes stay folders). The scan records it as one `link` record with
+  `probe.mount` and the source's catalog path, and walks nothing beneath it.
+  Older agents ignore the option. Needs the agent updated on hosts that
+  mount other machines' shares; the allowlist is unchanged (the agent reads
+  `/proc/self/mountinfo` directly).
+- [x] **`[[mounts]]` in filecat.toml** for SMB scans (Windows cannot tell a
+  mounted folder over Samba) and older agents.
+- [x] **Topology**: `mount` nodes from the Synology collector and from
+  `[[mounts]]`, linked to the source share on its host (`via: "mount"`).
+- [x] **Hard links**: SMB and local scans record the file id and volume serial
+  of each opened file (`ino`, `dev`); `dupes` reports names of one file as one
+  file, reads it once, and counts only true copies as wasted (`--hardlinks`
+  lists them). The aggregates count a hard-linked file's bytes once.
+- Still to do: totals of a hard-linked tree scanned over SMB (Samba reports
+  `nlink` 1, so the totals count every name); mount nodes from the TrueNAS,
+  Proxmox and generic Linux collectors.
+
 ## Backlog (not scheduled)
 
 Planned work that is not scheduled yet (moved here from `docs/TODO.md` in

@@ -33,6 +33,28 @@ class ScanCancelled(KeyboardInterrupt):
     KeyboardInterrupt so the root is marked interrupted and the resume file is kept, as for Ctrl+C."""
 
 
+def _add_handle_identity(doc: dict[str, Any], f: Any) -> None:
+    """ino / dev / nlink of an opened file, for a scan that is not through an agent: on
+    Windows the file index and the volume serial number (over SMB, Samba's inode-based
+    file id and a serial per share; Samba reports a link count of 1 even for a hard-linked
+    file), elsewhere the real ones. Two names with one (dev, ino) are one file: dupes
+    groups them. A 64-bit value is stored as the signed integer with the same bits (the
+    catalogs keep signed 64-bit numbers; Windows volume serials use the top bit); a
+    longer one (a 128-bit ReFS id) is left out."""
+    if "ino" in doc:
+        return
+    try:
+        fst = os.fstat(f.fileno())
+    except (OSError, AttributeError, ValueError):
+        return
+    if 0 < fst.st_ino < 2**64 and 0 <= fst.st_dev < 2**64:
+        record.add_fs_info(doc, ino=_signed64(fst.st_ino), dev=_signed64(fst.st_dev), nlink=fst.st_nlink)
+
+
+def _signed64(n: int) -> int:
+    return n - 2**64 if n >= 2**63 else n
+
+
 def measure_file(root: str, rel_path: str, abs_path: str, st: os.stat_result,
                  options: ScanOptions, identifier: Any) -> dict[str, Any]:
     """Build the full document for one regular file: identity, hash policy,
@@ -91,6 +113,7 @@ def measure_file(root: str, rel_path: str, abs_path: str, st: os.stat_result,
         try:
             with open(abs_path, "rb") as f:
                 head = f.read(HEAD_BYTES)
+                _add_handle_identity(doc, f)
         except OSError as e:
             record.add_error(doc, "read", neterrors.explain(e, abs_path))    # open() can hide the Windows code
         else:

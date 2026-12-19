@@ -133,7 +133,7 @@ class DirEntry:
     AgentClient.child() turns back into the exact bytes. A failed lstat sets
     `error` ({code, message}) and leaves the numbers 0."""
     name: str
-    kind: str                       # file | dir | link | rollup | other
+    kind: str                       # file | dir | link | rollup | mount | other
     size: int = 0
     allocated_size: int = 0
     ino: int = 0
@@ -145,6 +145,7 @@ class DirEntry:
     rollup: dict[str, Any] | None = None
     error: dict[str, str] | None = None
     attributes: int = 0             # Windows agents: the file attribute bits (cloudfiles.py); else 0
+    mount: dict[str, str] | None = None   # kind "mount" (0.2.7, list_dir mounts=True): {"source", "fstype"}
 
 
 @dataclass(frozen=True)
@@ -359,7 +360,8 @@ def _entry(obj: dict[str, Any]) -> DirEntry:
         ino=obj.get("ino", 0), dev=obj.get("dev", 0), nlink=obj.get("nlink", 1),
         mtime_ns=obj.get("mtime_ns", 0), ctime_ns=obj.get("ctime_ns", 0),
         link_target=_text(obj, "link_target"), rollup=obj.get("rollup"), error=obj.get("error"),
-        attributes=obj.get("attributes", 0))
+        attributes=obj.get("attributes", 0),
+        mount=obj.get("mount") if isinstance(obj.get("mount"), dict) else None)
 
 
 def _hello(resp: dict[str, Any]) -> Hello:
@@ -586,8 +588,14 @@ class AgentClient:
 
     def list_dir(self, path: str | bytes, *, progress_ms: int | None = None,
                  deadline_ms: int | None = None, request_id: str | None = None,
-                 on_progress: Callable[[dict[str, Any]], None] | None = None) -> DirListing:
+                 on_progress: Callable[[dict[str, Any]], None] | None = None,
+                 mounts: bool = False) -> DirListing:
+        """`mounts`: ask the agent to report a child directory that is a network mount (nfs,
+        cifs, smb3, fuse.*) as kind "mount" with its source, instead of "dir" (0.2.7; an
+        older agent ignores the option and lists it as a dir)."""
         payload: dict[str, Any] = {"cmd": "list_dir", **path_fields(path)}
+        if mounts:
+            payload["mounts"] = True
         if deadline_ms:
             payload["deadline_ms"] = deadline_ms
         if request_id:

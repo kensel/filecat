@@ -57,6 +57,42 @@ backups is reported, together with its backup copies, each marked
 `[backup: <format>]`. `--include-backups` reports the backup-only clusters
 too. (The MongoDB `list_sized` query returns `probe.backup_data` for this.)
 
+### Hard links
+
+Two names can be one file. `uv` keeps downloaded packages and Python builds
+in a cache folder and hard-links them into each virtual environment on the
+same drive, so the environments share the bytes; where it cannot link (another
+drive or partition) it copies. Both look like duplicates by size and content,
+and only the copies take space twice. `dupes` tells them apart by the file's
+identity, which a record carries since 0.2.7 (docs/scanning.md, section 7):
+
+- the inode and device through an agent;
+- the file id and volume serial number Windows reports for the opened file on
+  an SMB or local scan.
+
+Names with the same `(server, dev, ino)`, size and mtime are one file. The
+link count is not used: over SMB, Samba reports 1 for every name. One file is
+read once, however many names it has.
+
+In a cluster, `copies` counts files and `names` counts paths; when they
+differ, the names of one file share a number:
+
+```
+  1.2 GiB  x2 (3 names: hard links share a [file N])  wasted 1.2 GiB  [sparse]
+    \\nas-b\Python  cache/archive-v0/torch.whl  [file 1]
+    \\nas-b\Python  envs/a/.venv/lib/torch.whl  [file 1]
+    \\nas-c\Python  envs/b/.venv/lib/torch.whl  [file 2]
+```
+
+The wasted space is the size times `copies - 1`. A match made only of the
+names of one file is not a duplicate: it is left out, and the closing line
+counts such files (`N hard-linked files (M names) are one file each, not
+counted as wasted`); `--hardlinks` lists them (with `--json`, as clusters
+with `hardlinks_only: true`). A record without an identity, written by an SMB
+scan before 0.2.7 or never opened (backup data listed only), cannot be told
+apart from a copy: the cluster says `[N without a file id]` (`no_file_id`),
+and a `--force` rescan of the share records the ids.
+
 ## 3. `--full`
 
 Adds a full SHA-256 of every file in a cluster up to `--full-max` (default
@@ -248,6 +284,10 @@ Windows. This is not legal advice; check the licence before distributing a
 package that bundles or depends on dissect.
 
 ## Not done
+
+- Hard links across scan methods: an agent record and an SMB record of one
+  file have different `dev` values (the device number, the volume serial), so
+  a share scanned both ways in parts does not group them.
 
 - **Full file comparison of two volumes** (TODO). IDs cannot link a volume
   whose files were copied onto a new filesystem (a Windows transfer to a new

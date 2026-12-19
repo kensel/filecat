@@ -243,7 +243,8 @@ class MongoBackend(Backend):
         if root is not None:
             query["root_id"] = root_id(root)
         yield from self.files.find(
-            query, {"_id": 0, "root": 1, "rel_path": 1, "size": 1, "kind": 1, "probe.backup_data": 1})
+            query, {"_id": 0, "root": 1, "rel_path": 1, "size": 1, "kind": 1, "probe.backup_data": 1,
+                    "ino": 1, "dev": 1, "nlink": 1, "mtime_ns": 1})
 
     def _has_name_index(self) -> bool:
         return "name_lc_1" in self.files.index_information()

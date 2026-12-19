@@ -12,6 +12,18 @@ SHA-256 of every file in a cluster, up to --full-max.
 
 The catalog is only read; the files themselves are read through the scan's
 aliases and --path-map, as `enrich` does.
+
+Hard links. Several names can be one file (a package cache hard-linked into
+each virtual environment, a library folder of hard links to downloads): they
+take the space once and are not duplicates. A record carries the file's
+identity, `ino` and `dev`: through an agent the inode and device, on an SMB
+or local scan (0.2.7 and later) the file id and volume serial number Windows
+reports for the opened file. Names with one identity on one server, and the
+same size and mtime, are one file: it is read once, and a cluster counts it as
+one copy with several names. A cluster that is only names of one file is not
+reported as wasted space (`hardlinks_only`). Records without an identity
+(scanned before 0.2.7, or never opened: backup data listed only) cannot be told
+apart and count as copies; the cluster says how many (`no_file_id`).
 """
 from __future__ import annotations
 
@@ -59,6 +71,20 @@ def _in_backup(d: dict[str, Any]) -> bool:
     return bool((d.get("probe") or {}).get("backup_data"))
 
 
+def _server(root: str) -> str:
+    return root.replace("/", "\\").lstrip("\\").split("\\", 1)[0].casefold()
+
+
+def identity(d: dict[str, Any]) -> tuple | None:
+    """What makes two records one file: (server, dev, ino, size, mtime_ns), else None.
+    The size and mtime guard against a file id reused on another file system below one
+    share (an SMB file id is the inode number on the server)."""
+    ino = d.get("ino")
+    if not ino:
+        return None
+    return (_server(d.get("root") or ""), d.get("dev") or 0, ino, d.get("size"), d.get("mtime_ns"))
+
+
 def find_duplicates(docs: Iterable[dict[str, Any]], local_path: Callable[[str, str], str], *,
                     min_size: int, samples: int, window: int, full: bool = False,
                     full_max: int = 1024 * MiB, workers: int = 4,
@@ -67,7 +93,9 @@ def find_duplicates(docs: Iterable[dict[str, Any]], local_path: Callable[[str, s
                     ) -> tuple[list[dict[str, Any]], list[str]]:
     """(clusters, errors). A cluster is files of one size whose windows match;
     `confirmed` is "full" (equal SHA-256), "sparse" (windows only), or
-    "sparse (over --full-max)" when --full left it unread for size.
+    "sparse (over --full-max)" when --full left it unread for size. Names of one
+    file (hard links, `identity`) are read once and count as one copy; a cluster
+    made only of them has `hardlinks_only` and no wasted bytes.
 
     Backup data copies itself by design (every generation of a profile copy,
     every copy of a job folder), so unless `include_backups` a cluster made
@@ -78,10 +106,11 @@ def find_duplicates(docs: Iterable[dict[str, Any]], local_path: Callable[[str, s
         size = d.get("size")
         if is_file_kind(d.get("kind")) and isinstance(size, int) and size >= min_size:
             by_size[size].append(d)
-    todo = [d for group in by_size.values() if len(group) > 1
-            and (include_backups or not all(_in_backup(x) for x in group)) for d in group]
+    candidates = [d for group in by_size.values() if len(group) > 1
+                  and (include_backups or not all(_in_backup(x) for x in group)) for d in group]
     errors: list[str] = []
     done = 0
+    todo: list[dict[str, Any]] = []
 
     def measure(d: dict[str, Any], digest: Callable[[str], Any]) -> Any:
         nonlocal done
@@ -97,15 +126,31 @@ def find_duplicates(docs: Iterable[dict[str, Any]], local_path: Callable[[str, s
             if progress:
                 progress(done, len(todo))
 
+    def read_once(pool: ThreadPoolExecutor, group: list[dict[str, Any]],
+                  digest: Callable[[dict[str, Any]], Callable[[str], Any]]) -> list[Any]:
+        """digest of each record, each file read once: the other names of a hard-linked file
+        take the result of its first name."""
+        nonlocal done, todo
+        first: dict[tuple, dict[str, Any]] = {}
+        todo = []
+        for d in group:
+            key = identity(d)
+            if key is None or first.setdefault(key, d) is d:
+                todo.append(d)
+        done = 0
+        got = {id(d): r for d, r in zip(todo, pool.map(lambda d: measure(d, digest(d)), todo))}
+        return [got[id(first[identity(d)] if identity(d) else d)] for d in group]
+
+    def keep(group: list[dict[str, Any]]) -> bool:
+        return len(group) > 1 and (include_backups or not all(_in_backup(d) for d in group))
+
     with ThreadPoolExecutor(max(1, workers)) as pool:
-        prints = list(pool.map(
-            lambda d: measure(d, lambda p: sparse_digests(p, d["size"], samples, window)), todo))
+        prints = read_once(pool, candidates, lambda d: lambda p: sparse_digests(p, d["size"], samples, window))
         clusters_by_key: dict[tuple, list[dict[str, Any]]] = defaultdict(list)
-        for d, fp in zip(todo, prints):
+        for d, fp in zip(candidates, prints):
             if fp is not None:
                 clusters_by_key[(d["size"], fp)].append(d)
-        found = [(k[0], g) for k, g in clusters_by_key.items() if len(g) > 1
-                 and (include_backups or not all(_in_backup(d) for d in g))]
+        found = [(k[0], g) for k, g in clusters_by_key.items() if keep(g)]
 
         out: list[dict[str, Any]] = []
         for size, group in found:
@@ -114,26 +159,38 @@ def find_duplicates(docs: Iterable[dict[str, Any]], local_path: Callable[[str, s
             elif size > full_max:
                 out.append(_cluster(size, group, "sparse (over --full-max)"))
             else:
-                done = 0
-                todo = group
-                sums = list(pool.map(lambda d: measure(d, _sha256_full), group))
+                sums = read_once(pool, group, lambda d: _sha256_full)
                 by_sum: dict[str, list[dict[str, Any]]] = defaultdict(list)
                 for d, s in zip(group, sums):
                     if s is not None:
                         by_sum[s].append(d)
-                out += [_cluster(size, g, "full") for g in by_sum.values() if len(g) > 1
-                        and (include_backups or not all(_in_backup(d) for d in g))]
+                out += [_cluster(size, g, "full") for g in by_sum.values() if keep(g)]
     out.sort(key=lambda c: (-c["wasted_bytes"], -c["copies"], c["paths"][0]["rel_path"]))
     return out, errors
 
 
 def _cluster(size: int, group: list[dict[str, Any]], confirmed: str) -> dict[str, Any]:
-    return {"size": size, "copies": len(group), "wasted_bytes": size * (len(group) - 1),
-            "confirmed": confirmed,
-            "paths": sorted(({"root": d["root"], "rel_path": d["rel_path"],
-                              **({"backup": d["probe"]["backup_data"]} if _in_backup(d) else {})}
-                             for d in group),
-                            key=lambda p: (p["root"], p["rel_path"]))}
+    """One cluster. `copies` counts files, `names` every path; paths that are names of one
+    file share a `file` number (only when some file has several names)."""
+    files: dict[Any, int] = {}
+    for d in sorted(group, key=lambda d: (d["root"], d["rel_path"])):
+        files.setdefault(identity(d) or ("path", d["root"], d["rel_path"]), len(files) + 1)
+    copies = len(files)
+    linked = copies < len(group)
+    no_id = sum(1 for d in group if identity(d) is None)
+    out: dict[str, Any] = {
+        "size": size, "copies": copies, "names": len(group), "wasted_bytes": size * (copies - 1),
+        "confirmed": confirmed,
+        "paths": sorted(({"root": d["root"], "rel_path": d["rel_path"],
+                          **({"file": files[identity(d) or ("path", d["root"], d["rel_path"])]} if linked else {}),
+                          **({"backup": d["probe"]["backup_data"]} if _in_backup(d) else {})}
+                         for d in group),
+                        key=lambda p: (p["root"], p["rel_path"]))}
+    if copies == 1:
+        out["hardlinks_only"] = True
+    if no_id:
+        out["no_file_id"] = no_id
+    return out
 
 
 def rollups_not_examined(backend: Any, roots: list[str] | None = None) -> dict[str, Any]:
@@ -200,6 +257,7 @@ def run(args: Any) -> int:
         return 2
     started = time.monotonic()
     total = wasted = bad = 0
+    linked_files = linked_names = no_id = 0
     if getattr(args, "watch", False) and not getattr(args, "disk", None):
         print("filecat dupes: --watch goes with --disk", file=sys.stderr)
         return 2
@@ -226,27 +284,44 @@ def run(args: Any) -> int:
                 window=int(args.window * MiB), full=args.full, full_max=int(args.full_max * MiB),
                 workers=args.workers, progress=progress,
                 include_backups=getattr(args, "include_backups", False))
+            linked = [c for c in clusters if c.get("hardlinks_only")]
+            clusters = [c for c in clusters if not c.get("hardlinks_only")]
+            linked_files += len(linked)
+            linked_names += sum(c["names"] for c in linked)
+            no_id += sum(c.get("no_file_id", 0) for c in clusters)
             total += len(clusters)
             wasted += sum(c["wasted_bytes"] for c in clusters)
             bad += len(errors)
             if not args.json:
                 print(f"== {label}: {len(clusters)} clusters")
+            if args.json and getattr(args, "hardlinks", False):
+                for c in linked:
+                    print(json.dumps({**c, "band": label}, ensure_ascii=False))
             for c in clusters[:args.top] if args.top else clusters:
                 if args.dissect and c["confirmed"] != "full":
                     _compare_images(args.dissect, c, local_path)
                 if args.json:
                     print(json.dumps({**c, "band": label}, ensure_ascii=False))
                     continue
-                print(f"{_human_bytes(c['size']):>10}  x{c['copies']}  wasted "
-                      f"{_human_bytes(c['wasted_bytes'])}  [{c['confirmed']}]")
+                names = (f" ({c['names']} names: hard links share a [file N])"
+                         if c["names"] > c["copies"] else "")
+                print(f"{_human_bytes(c['size']):>10}  x{c['copies']}{names}  wasted "
+                      f"{_human_bytes(c['wasted_bytes'])}  [{c['confirmed']}]"
+                      + (f"  [{c['no_file_id']} without a file id]" if c.get("no_file_id") else ""))
                 for p in c["paths"]:
-                    print(f"    {p['root']}  {p['rel_path']}" + (f"  [backup: {p['backup']}]" if p.get("backup") else ""))
+                    print(f"    {p['root']}  {p['rel_path']}" + (f"  [file {p['file']}]" if "file" in p else "")
+                          + (f"  [backup: {p['backup']}]" if p.get("backup") else ""))
                 if "listing" in c:
                     print(f"    file listings: {c['listing']}")
                     for r in c.get("listing_detail") or []:
                         if r["identical"]:
                             print(f"      {r['files']} files, newest {r['newest']}  {r['newest_path'] or ''}")
                             break
+            if not args.json and getattr(args, "hardlinks", False):
+                for c in linked:
+                    print(f"{_human_bytes(c['size']):>10}  one file, {c['names']} names (hard links, not wasted)")
+                    for p in c["paths"]:
+                        print(f"    {p['root']}  {p['rel_path']}")
             for e in errors[:20]:
                 print(f"dupes: {e}", file=sys.stderr)
             sys.stdout.flush()
@@ -258,6 +333,14 @@ def run(args: Any) -> int:
             tags = ", ".join(f"{tag} {_human_bytes(t['bytes'])}" for tag, t in sorted(skipped["by_tag"].items()))
             print(f"dupes: not examined: {skipped['folders']} rollup folders, {_human_bytes(skipped['bytes'])} "
                   f"in {skipped['files']} files ({tags})", file=sys.stderr)
+    if linked_files:
+        print(f"dupes: {linked_files} hard-linked files ({linked_names} names) are one file each, "
+              "not counted as wasted" + ("" if getattr(args, "hardlinks", False) else "; --hardlinks lists them"),
+              file=sys.stderr)
+    if no_id:
+        print(f"dupes: {no_id} files in clusters have no file id (scanned before 0.2.7, or listed without "
+              "being opened): hard links among them cannot be told from copies; a --force rescan records it",
+              file=sys.stderr)
     print(f"dupes: {total} clusters, {_human_bytes(wasted)} wasted, {bad} unreadable, "
           f"in {time.monotonic() - started:.1f}s", file=sys.stderr)
     return 0

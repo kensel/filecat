@@ -134,9 +134,12 @@ def test_agent_records_carry_allocated_size_and_inode(tree, agent):
     doc = docs["readme.txt"]
     assert doc["allocated_size"] == 4096 and doc["ino"] > 0 and doc["nlink"] == 1
     assert "dev" in doc
-    # a local scan knows none of them
+    # a local or SMB scan has no allocated size; since 0.2.7 it records the identity of the
+    # file it opened (the file id and volume serial on Windows), for dupes' hard links
     _, local, _ = scan_into(str(tree / "volume1" / "Backup"), options())
-    assert not {"allocated_size", "ino", "dev", "nlink"} & set(local["readme.txt"])
+    assert "allocated_size" not in local["readme.txt"]
+    assert local["readme.txt"]["ino"] and "dev" in local["readme.txt"] and local["readme.txt"]["nlink"] == 1
+    assert "ino" not in local["empty.bin"]             # an empty file is never opened
 
 
 def test_rescan_through_the_agent_skips_unchanged_files(tree, agent):

@@ -378,6 +378,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also report clusters made only of backup data (generations of one backup, "
                         "copies of a backup folder); by default a backup file is reported only "
                         "when it matches a file outside the backups")
+    p.add_argument("--hardlinks", action="store_true",
+                   help="also list files whose matching names are hard links of one file (counted "
+                        "once, not as wasted space); by default only their number is reported")
     p.add_argument("--images", action="store_true",
                    help="disk images that are copies of each other in any size or format: linked by the "
                         "disk GUID / MBR signature / VHD id and the partition GUIDs and volume serials the "
