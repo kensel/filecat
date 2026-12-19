@@ -479,8 +479,9 @@ Everything does for one PC (e.g. `eve*.exe` on all NAS shares at once).
 ## v0.2.7: mounted shares and hard links
 
 - [x] **Network mounts inside a share**: an agent `list_dir` with `mounts: true`
-  reports a child directory on another `dev` mounted as nfs, nfs4, cifs, smb3
-  or fuse.* as `kind: "mount"` with its source (Btrfs subvolumes and other
+  reports a child directory on another `dev` mounted as nfs, nfs4, cifs, smb3,
+  smbfs, or fuse.* of a remote source, as `kind: "mount"` with its source
+  (Btrfs subvolumes, local FUSE such as the Active Backup view, and other
   `dev` changes stay folders). The scan records it as one `link` record with
   `probe.mount` and the source's catalog path, and walks nothing beneath it.
   Older agents ignore the option. Needs the agent updated on hosts that

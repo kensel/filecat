@@ -117,12 +117,14 @@ def test_mount_source_maps_through_the_agent_share_map():
                     shares={"/volume2/media/music": "\\\\nas-b\\Tunes"})
     assert mounts.source_unc("192.0.2.7:/volume2/media/music/x", [a]) == "\\\\nas-b\\Tunes\\x"
     assert mounts.source_unc("nas-b.lan:/volume1/Music", [a]) == "\\\\nas-b\\Music"
+    assert mounts.source_unc("NAS-B:/volume1/Music", [a]) == "\\\\nas-b\\Music"     # the agent's spelling
     assert mounts.source_unc("nas-c:/volume1/Music/Jazz") == "\\\\nas-c\\Music\\Jazz"
     assert mounts.source_unc("//nas-c/TV Shows") == "\\\\nas-c\\TV Shows"
     assert mounts.source_unc("\\\\nas-c\\TV") == "\\\\nas-c\\TV"
     assert mounts.source_unc("nas-c:/export/music") is None         # off Synology's layout, no agent
     assert mounts.source_unc("me@host:/data") is None
-    assert mounts.is_network_fs("fuse.sshfs") and not mounts.is_network_fs("btrfs")
+    assert mounts.is_network_fs("fuse.sshfs", "me@host:/data") and not mounts.is_network_fs("btrfs", "/dev/sda1")
+    assert not mounts.is_network_fs("fuse.synodedup-fused", "synodedup-fused")      # local: Active Backup's view
 
 
 # --- over SMB (or a local walk): the [[mounts]] tables --------------------------------------
@@ -214,10 +216,14 @@ def test_synology_collector_records_network_mounts_inside_shares(fixture_dir):
     mounts_file.write_text(mounts_file.read_text()
                            + "nas-b:/volume1/Music /volume1/Apps/Music nfs4 rw,vers=4.1 0 0\n"
                            + "//nas-b/TV\\040Shows /volume1/Apps/TV\\040Shows cifs rw 0 0\n"
-                           + "nas-b:/volume1/Other /mnt/other nfs rw 0 0\n")
+                           + "nas-b:/volume1/Other /mnt/other nfs rw 0 0\n"
+                           + "synodedup-fused /volume1/Apps/ActiveBackupData fuse.synodedup-fused rw 0 0\n"
+                           + "NAS-B:/volume1/Backups /volume1/Backup/Remote nfs4 rw 0 0\n")
     t = collect(RecordedSource(rec), unc_server="\\\\nas3", now="2026-10-22T09:00:00Z")
     got = {n.path: n for n in t.of_type("mount")}
-    assert set(got) == {"/volume1/Apps/Music", "/volume1/Apps/TV Shows"}     # /mnt/other is in no share
+    # /mnt/other is in no share; the dedup view is a local FUSE file system
+    assert set(got) == {"/volume1/Apps/Music", "/volume1/Apps/TV Shows", "/volume1/Backup/Remote"}
+    assert got["/volume1/Backup/Remote"].match == ["unc:\\\\NAS-B\\Backups"]     # matched case-insensitively
     m = got["/volume1/Apps/Music"]
     assert (m.parent, m.unc, m.fs_type, m.device, m.match) == (
         "share:apps", "\\\\nas3\\Apps\\Music", "nfs4", "nas-b:/volume1/Music", ["unc:\\\\nas-b\\Music"])
@@ -225,6 +231,7 @@ def test_synology_collector_records_network_mounts_inside_shares(fixture_dir):
     nas_b = _host("nas-b", NAS_B)
     links = {lk.consumer[1]: lk for lk in topology.resolve([t, nas_b]).links if lk.via == "mount"}
     assert links["mount:/volume1/Apps/Music"].provider == ("nas-b", "share:music")
+    assert "mount:/volume1/Backup/Remote" not in links          # nas-b has no Backups share here
 
 
 # --- hard links: dupes and totals ------------------------------------------------------------

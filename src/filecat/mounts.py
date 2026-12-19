@@ -16,7 +16,8 @@ How a mount point is found:
 
 * through a filecat-agent (0.2.7 or later): `list_dir` with `mounts: true`
   reports a child directory on another `dev` whose file system is nfs, nfs4,
-  cifs, smb3 or fuse.* as `kind: "mount"` with its source. An older agent
+  cifs, smb3, smbfs, or fuse.* with a remote source (is_network_fs), as
+  `kind: "mount"` with its source. An older agent
   ignores the option and the folder is walked as before.
 * declared in filecat.toml, for SMB scans (Windows cannot tell a mounted
   folder from a plain one: Samba gives every share one volume serial number
@@ -43,8 +44,16 @@ NETWORK_FSTYPES = ("nfs", "nfs4", "cifs", "smb3", "smbfs")
 _SYNO = re.compile(r"^/volume\d+/([^/]+)(/.*)?$")
 
 
-def is_network_fs(fstype: str | None) -> bool:
-    return bool(fstype) and (fstype in NETWORK_FSTYPES or fstype.startswith("fuse."))
+def is_network_fs(fstype: str | None, source: str | None = None) -> bool:
+    """nfs, nfs4, cifs, smb3, smbfs; a `fuse.*` file system only when its source names a remote
+    (`host:path`, `//host/...`: sshfs, rclone), so a local one (Synology's fuse.synodedup-fused
+    view of Active Backup data) is not a mount. The agent's rule (walk.rs) is the same."""
+    if not fstype:
+        return False
+    if fstype in NETWORK_FSTYPES:
+        return True
+    src = source or ""
+    return fstype.startswith("fuse.") and (":" in src or src.startswith("//"))
 
 
 @dataclass(frozen=True)

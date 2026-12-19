@@ -10,7 +10,7 @@ interpretation is here (docs/storage-topology.md section 3, docs/agent-allowlist
                                              their RAID level, the member disks with model, serial,
                                              slot and bay, the volumes, and the SSD cache spaces
     /proc/mounts, statfs <mount>             volumes and their totals, ro/rw as health; network
-                                             mounts (nfs, cifs, fuse.*) inside a shared folder
+                                             mounts (nfs, cifs, remote fuse) inside a shared folder
                                              (a DSM remote folder) as mount nodes
     /sys/block/*, /sys/block/dm-*, /sys/fs/btrfs
                                              disks, the device-mapper chain, the btrfs UUID
@@ -798,7 +798,7 @@ class _Collector:
         shares = sorted((n for n in self.nodes["share"] if n.get("path")),
                         key=lambda n: len(n["path"]), reverse=True)
         for m in mounts:
-            if not is_network_fs(m["type"]):
+            if not is_network_fs(m["type"], m["device"]):
                 continue
             point = m["mount"].rstrip("/")
             share = next((n for n in shares if point.startswith(n["path"].rstrip("/") + "/")), None)

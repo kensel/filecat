@@ -430,10 +430,13 @@ impl TrimSlash for Vec<u8> {
 }
 
 // --- network mounts --------------------------------------------------------------------------------------
-/// File system types that bring another machine's files in: a `list_dir` with `mounts` reports a
-/// directory mounted with one of them as a `mount` entry instead of a `dir`.
-pub fn is_network_fs(fstype: &str) -> bool {
-    matches!(fstype, "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs") || fstype.starts_with("fuse.")
+/// A mount that brings another machine's files in: a `list_dir` with `mounts` reports a
+/// directory mounted so as a `mount` entry instead of a `dir`. nfs, nfs4, cifs, smb3 and smbfs
+/// always; a `fuse.*` file system only when its source names a remote (`host:path`, `//host/...`,
+/// as sshfs and rclone write it), so a local FUSE file system (Synology's
+/// `fuse.synodedup-fused` view of Active Backup data) stays a `dir`.
+pub fn is_network_fs(fstype: &str, source: &str) -> bool {
+    matches!(fstype, "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs") || (fstype.starts_with("fuse.") && (source.contains(':') || source.starts_with("//")))
 }
 
 /// Where a mounted file system comes from: `nas-b:/volume1/Music`, `//nas-b/Music`.
@@ -491,7 +494,7 @@ pub fn network_mounts(mountinfo: Option<&str>, mounts: Option<&str>) -> MountTab
             }
         }
     }
-    all.retain(|_, m| is_network_fs(&m.fstype));
+    all.retain(|_, m| is_network_fs(&m.fstype, &m.source));
     all
 }
 
@@ -981,9 +984,14 @@ mod tests {
                   41 21 0:45 / /volume1/Shared\\040Media/TV rw - cifs //nas-b/TV\\040Shows rw\n\
                   42 21 0:46 / /volume1/x rw - fuse.sshfs me@host:/data rw\n\
                   43 21 0:47 / /volume1/x rw - btrfs /dev/sdb1 rw\n\
-                  44 21 0:48 / /volume1/@sub rw - btrfs /dev/mapper/cachedev_0 rw\n";
+                  44 21 0:48 / /volume1/@sub rw - btrfs /dev/mapper/cachedev_0 rw\n\
+                  45 21 0:49 / /volume1/Backup/ActiveBackupData rw - fuse.synodedup-fused synodedup-fused rw\n\
+                  46 21 0:50 / /volume1/Cloud rw - fuse.rclone drive:Photos rw\n";
         let t = network_mounts(Some(mi), None);
-        assert_eq!(t.len(), 2, "{t:?}");
+        assert_eq!(t.len(), 3, "{t:?}");
+        assert_eq!(t[&b"/volume1/Cloud".to_vec()].fstype, "fuse.rclone");
+        // a local FUSE file system (Synology's dedup view of Active Backup data) is no network mount
+        assert!(!t.contains_key(b"/volume1/Backup/ActiveBackupData".as_slice()));
         assert_eq!(t[&b"/volume1/Media/Music".to_vec()], MountPoint { source: "nas-b:/volume1/Music".into(), fstype: "nfs4".into() });
         assert_eq!(t[&b"/volume1/Shared Media/TV".to_vec()], MountPoint { source: "//nas-b/TV Shows".into(), fstype: "cifs".into() });
         // /volume1/x was an sshfs mount, hidden by a later btrfs mount on the same point
@@ -992,8 +1000,10 @@ mod tests {
         let t = network_mounts(None, Some(m));
         assert_eq!(t[&b"/volume1/Media/Movies".to_vec()].fstype, "nfs");
         assert!(network_mounts(Some(""), Some(m)).len() == 1, "an empty mountinfo falls back to mounts");
-        for (fs, net) in [("nfs", true), ("nfs4", true), ("cifs", true), ("smb3", true), ("fuse.rclone", true), ("btrfs", false), ("fuseblk", false), ("ext4", false)] {
-            assert_eq!(is_network_fs(fs), net, "{fs}");
+        for (fs, src, net) in [("nfs", "h:/x", true), ("nfs4", "h:/x", true), ("cifs", "//h/x", true), ("smb3", "//h/x", true),
+                               ("fuse.rclone", "remote:dir", true), ("fuse.sshfs", "me@h:/x", true), ("fuse.synodedup-fused", "synodedup-fused", false),
+                               ("btrfs", "/dev/sdb1", false), ("fuseblk", "/dev/sdc1", false), ("ext4", "/dev/sda1", false)] {
+            assert_eq!(is_network_fs(fs, src), net, "{fs} {src}");
         }
     }
 

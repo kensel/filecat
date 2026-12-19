@@ -363,9 +363,12 @@ that scan recorded beneath it to the dropped store, as for a vanished folder.
 
 **Through an agent (0.2.7 or later)** the agent finds mounts itself: `list_dir`
 asks with `mounts: true`, and a child directory on another `dev` than its
-parent whose file system is `nfs`, `nfs4`, `cifs`, `smb3`, `smbfs` or `fuse.*`
-(read from the agent's `/proc/self/mountinfo`) comes back as `kind: "mount"`
-with its source. Every other change of `dev` is a folder as before: Btrfs
+parent whose file system is `nfs`, `nfs4`, `cifs`, `smb3` or `smbfs`, or a
+`fuse.*` mount of a remote (`host:path` or `//host/...`: sshfs, rclone), read
+from the agent's `/proc/self/mountinfo`, comes back as `kind: "mount"` with its
+source. A local FUSE file system is a folder (Synology's `fuse.synodedup-fused`
+Active Backup view is handled as a backup store, section 4). Every other change
+of `dev` is a folder as before: Btrfs
 subvolumes (each DSM shared folder and snapshot is one), bind mounts, local
 disks. An older agent ignores the option and walks the mount like a folder,
 so update the agent on a host that mounts other machines' shares, or declare

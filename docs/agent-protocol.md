@@ -255,8 +255,12 @@ directory (counts, never names).
 report network mounts: a child directory whose `dev` differs from the listed
 directory's and whose mount point the agent's `/proc/self/mountinfo` (else
 `/proc/mounts`; read directly, no command is run) lists with the file system
-type `nfs`, `nfs4`, `cifs`, `smb3`, `smbfs` or `fuse.*` is listed with
-`kind: "mount"` and a `mount` object instead of `kind: "dir"`. Only the last
+type `nfs`, `nfs4`, `cifs`, `smb3` or `smbfs`, or `fuse.*` with a source that
+names a remote (`host:path` or `//host/...`, as sshfs and rclone write it), is
+listed with `kind: "mount"` and a `mount` object instead of `kind: "dir"`. A
+local FUSE file system stays a `dir`: Synology mounts the Active Backup view
+(`ActiveBackupData`) as `fuse.synodedup-fused` with the source
+`synodedup-fused`, and filecat handles that folder as a backup store. Only the last
 mount on a mount point counts (a later local mount hides an earlier network
 one). Every other change of `dev` stays a `dir`: Btrfs subvolumes (every DSM
 shared folder), bind mounts, local disks. The mount table is read once per

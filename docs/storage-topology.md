@@ -463,8 +463,10 @@ the topology says where its files really are.
 | `fs_type`, `device` | the file system type and the source, as the mount table has them: `nfs4`, `nas-b:/volume1/Music` |
 | `match` | `unc:<the source's catalog path>`, `unc:\\nas-b\Music`, when the source has one |
 
-The Synology collector makes one for every `nfs`, `nfs4`, `cifs`, `smb3`,
-`smbfs` and `fuse.*` line of `/proc/mounts` whose mount point is inside a
+The Synology collector makes one for every `nfs`, `nfs4`, `cifs`, `smb3` and
+`smbfs` line of `/proc/mounts`, and every `fuse.*` line whose source names a
+remote (`host:path`, `//host/...`; not the local `fuse.synodedup-fused` Active
+Backup view), whose mount point is inside a
 shared folder (a mount outside every share is not reached by a scan and is
 left out). The `unc:` key comes from the source as `mounts.source_unc` maps it:
 `//server/share` as written, `server:/volumeN/<share>/rest` by Synology's
