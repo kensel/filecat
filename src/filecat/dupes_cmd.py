@@ -23,7 +23,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterable
 
-from . import imagelist
+from . import imagelist, neterrors
 from .aliases import source_path
 from .backends import open_backend
 from .enrich import parse_path_map
@@ -85,10 +85,12 @@ def find_duplicates(docs: Iterable[dict[str, Any]], local_path: Callable[[str, s
 
     def measure(d: dict[str, Any], digest: Callable[[str], Any]) -> Any:
         nonlocal done
+        path = local_path(d["root"], d["rel_path"])
         try:
-            return digest(local_path(d["root"], d["rel_path"]))
+            return digest(path)
         except OSError as exc:
-            errors.append(f"{d['root']} {d['rel_path']}: {exc}")
+            # with the Windows code: open() reports a wrong password as "[Errno 22] Invalid argument"
+            errors.append(f"{d['root']} {d['rel_path']}: {neterrors.describe(exc, path)}")
             return None
         finally:
             done += 1

@@ -28,18 +28,28 @@ are left unread, whatever the record says: their attributes are checked
 without opening the file. --hydrate reads them anyway, which makes the
 provider download each one, so narrow it with --root, --path, --kind and
 --limit; --free-after marks each downloaded file "Free up space" again.
+
+Unreachable roots and hosts (see neterrors.py): each root is checked once
+before its first file. A credential error there (wrong password, locked
+account ...) marks the whole server, since Windows keeps one set of
+credentials per server: the server's other roots are skipped untried and
+reported in one line. During the run, GIVE_UP_AFTER files in a row that fail
+with a credential or network error stop the rest of their root; those files
+keep their records as they were, never marked missing or broken. Access
+denied is about one file and never stops a root.
 """
 from __future__ import annotations
 
 import fnmatch
 import os
 import sys
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
-from . import cloudfiles, dbfiles, rootinfo, summaries
+from . import cloudfiles, dbfiles, neterrors, rootinfo, summaries
 from .backends import open_backend
 from .backends.base import Backend
 from .options import ScanOptions
@@ -52,6 +62,8 @@ NO_CONTENT_KINDS = ("dir", "link", "empty", "rollup")
 # Fields from an import that a measurement does not produce and must not drop.
 KEEP_TOP = ("source", "llm")
 KEEP_PROBE = ("attributes", "readonly", "atime_ns", "installed_program", "db_data", "backup_data")
+GIVE_UP_AFTER = 3       # credential or network errors in a row before a root is given up
+_stat = os.stat         # tests replace it to stand in for a share that fails
 
 
 @dataclass
@@ -67,7 +79,12 @@ class EnrichStats:
     downloaded_bytes: int = 0
     freed: int = 0              # of those, handed back to the provider (--free-after)
     errors: int = 0
+    net_errors: int = 0         # files that failed for credential or network reasons: records left alone
     skipped_roots: dict[str, str] = field(default_factory=dict)
+    # host -> (why, roots skipped): a credential error holds for the whole server
+    skipped_hosts: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
+    stopped_roots: dict[str, str] = field(default_factory=dict)    # root -> why it was given up partway
+    left_unread: dict[str, int] = field(default_factory=dict)      # root -> files not read after that
 
 
 def parse_path_map(items: list[str] | None) -> dict[str, str]:
@@ -167,7 +184,8 @@ def enrich(backend: Backend, options: ScanOptions, *, stages: set[str],
            roots: list[str] | None = None, kinds: list[str] | None = None,
            path_map: dict[str, str] | None = None, limit: int | None = None,
            force: bool = False, identifier: Any = None, paths: list[str] | None = None,
-           hydrate: bool = False, free_after: bool = False) -> EnrichStats:
+           hydrate: bool = False, free_after: bool = False,
+           give_up_after: int = GIVE_UP_AFTER) -> EnrichStats:
     from .identify import Identifier
     from .scan import measure_file
 
@@ -181,26 +199,60 @@ def enrich(backend: Backend, options: ScanOptions, *, stages: set[str],
 
     stats = EnrichStats()
     root_ok: dict[str, bool] = {}
+    hosts: dict[str, str | None] = {}
+    breaker = neterrors.Breaker(give_up_after)
+    lock = threading.Lock()
     pending: list[tuple[dict[str, Any], Future]] = []
     last_progress = time.monotonic()
 
     def local_root(root: str) -> str:
         return path_map.get(root) or source_path(root, options.aliases)
 
+    def host(root: str) -> str | None:
+        if root not in hosts:
+            hosts[root] = neterrors.host_of(local_root(root))
+        return hosts[root]
+
+    def skip_host(root: str, why: str) -> None:
+        entry = stats.skipped_hosts.setdefault(host(root), (why, []))
+        entry[1].append(root)
+
+    def given_up(root: str) -> bool:
+        """Stopped partway, or its server refused the account: count the file as left unread."""
+        if breaker.root_down(root) is None and breaker.host_down(host(root)) is None:
+            return False
+        with lock:
+            stats.left_unread[root] = stats.left_unread.get(root, 0) + 1
+        return True
+
     def reachable(root: str) -> bool:
         if root not in root_ok:
             local = local_root(root)
+            why = breaker.host_down(host(root))
+            if why is not None:
+                root_ok[root] = False       # untried: its server refused the account already
+                skip_host(root, why)
+                return False
             try:
-                os.stat(local)
+                _stat(local)
                 root_ok[root] = True
             except OSError as exc:
                 root_ok[root] = False
-                stats.skipped_roots[root] = f"{local}: {exc}"
+                exc = neterrors.explain(exc, local)
+                text = neterrors.describe(exc)
+                if host(root) and neterrors.classify(exc) == neterrors.CREDENTIAL:
+                    breaker.mark_host(host(root), text)
+                    skip_host(root, text)
+                else:
+                    stats.skipped_roots[root] = f"{local}: {text}"
         return root_ok[root]
 
     def job(doc: dict[str, Any], named: bool) -> dict[str, Any] | None:
         """The measured record, or None to leave the stored one as it is."""
-        abs_path = join_root(local_root(doc["root"]), doc["rel_path"])
+        root = doc["root"]
+        if given_up(root):
+            return doc if named else None
+        abs_path = join_root(local_root(root), doc["rel_path"])
         # attributes first, without opening the file: a cloud placeholder
         # is downloaded by reading it, and some by opening it at all
         attrs = cloudfiles.file_attributes(abs_path)
@@ -208,13 +260,17 @@ def enrich(backend: Backend, options: ScanOptions, *, stages: set[str],
             stats.cloud_only += 1
             return doc if named else None
         try:
-            st = os.stat(abs_path)
-        except FileNotFoundError as exc:
-            stats.missing += 1
-            add_error(doc, "enrich", exc)
-            return doc
+            st = _stat(abs_path)
         except OSError as exc:
-            add_error(doc, "stat", exc)
+            # before FileNotFoundError: a vanished share (53, 67) is raised as one too
+            if breaker.failure(root, host(root), neterrors.classify(exc), neterrors.describe(exc)):
+                stats.net_errors += 1
+                return doc if named else None
+            if isinstance(exc, FileNotFoundError):
+                stats.missing += 1
+                add_error(doc, "enrich", exc)
+            else:
+                add_error(doc, "stat", exc)
             return doc
         eng = dbfiles.engine((doc.get("probe") or {}).get("db_data"))
         if eng is not None and not eng.eligible(st.st_size, st.st_mtime_ns):
@@ -222,7 +278,15 @@ def enrich(backend: Backend, options: ScanOptions, *, stages: set[str],
             return doc if named else None
         if st.st_size != doc.get("size") or st.st_mtime_ns != doc.get("mtime_ns", st.st_mtime_ns):
             stats.changed_on_disk += 1
-        new = measure_file(doc["root"], doc["rel_path"], abs_path, st, measure_options, identifier)
+        new = measure_file(root, doc["rel_path"], abs_path, st, measure_options, identifier)
+        down = next((e["message"] for e in new.get("errors") or ()
+                     if e.get("stage") in ("read", "hash") and neterrors.classify(e.get("message"))
+                     in (neterrors.CREDENTIAL, neterrors.NETWORK)), None)
+        if down is not None:
+            breaker.failure(root, host(root), neterrors.classify(down), down)
+            stats.net_errors += 1
+            return doc if named else None
+        breaker.success(root)
         stats.measured += 1
         new = merge_measured(doc, new)
         if attrs is not None:
@@ -273,7 +337,7 @@ def enrich(backend: Backend, options: ScanOptions, *, stages: set[str],
             if want_names:
                 apply_names(doc, identifier)
                 stats.named += 1
-            if want_measure and reachable(root):
+            if want_measure and reachable(root) and not given_up(root):
                 pending.append((doc, pool.submit(job, doc, want_names)))
                 if len(pending) >= options.workers * 4:
                     drain(block=False)
@@ -288,6 +352,7 @@ def enrich(backend: Backend, options: ScanOptions, *, stages: set[str],
                       f"last {root}/{rel_path}", file=sys.stderr, flush=True)
         drain(block=True)
 
+    stats.stopped_roots.update(breaker.roots)
     identifier.close()
     backend.flush()
     return stats
@@ -335,4 +400,16 @@ def run(args) -> int:
               f"{stats.downloaded_bytes / 1e6:.1f} MB{freed}")
     for root, why in stats.skipped_roots.items():
         print(f"enrich: root not reachable, skipped: {root} ({why})")
+    for host, (why, skipped) in stats.skipped_hosts.items():
+        print(f"enrich: \\\\{host} refused the account ({why}); {len(skipped)} root(s) skipped: "
+              f"{', '.join(skipped)}")
+    for root, why in stats.stopped_roots.items():
+        print(f"enrich: root given up partway, {stats.left_unread.get(root, 0)} more files left unread: "
+              f"{root} ({why})")
+    for root, n in stats.left_unread.items():
+        if root not in stats.stopped_roots:     # a root of a server that refused the account mid-run
+            print(f"enrich: {n} files left unread on {root}: its server refused the account")
+    if stats.net_errors:
+        print(f"enrich: {stats.net_errors} files failed for credential or network reasons; "
+              "their records are as they were")
     return 1 if stats.errors else 0
