@@ -134,7 +134,7 @@ def _sort_key(sort: str) -> Callable[[dict[str, Any]], Any]:
 def query_documents(documents: Iterable[dict[str, Any]], q: Query) -> dict[str, Any]:
     """{"total": n, "bytes": sum of size, "rows": [documents of the page]}."""
     hits = [d for d in documents if matches(d, q)]
-    hits.sort(key=lambda d: d.get("rel_path") or "")
+    hits.sort(key=lambda d: (d.get("rel_path") or "", d.get("root_id") or ""))
     hits.sort(key=_sort_key(q["sort"]), reverse=q["desc"])
     if "parent" in q:  # folders first, like a file manager; rollups after them
         hits.sort(key=lambda d: {"dir": 0, "rollup": 1}.get(d.get("kind"), 2))
@@ -255,19 +255,28 @@ class Dialect:
     language-aware collation (which skips punctuation and folds case).
     nulls_high: the server sorts NULL above every value (Postgres), so
     ORDER BY must say NULLS FIRST/LAST to keep it lowest, as Python's
-    missing-is-0 sort and the other servers do.
+    missing-is-0 sort and the other servers do. exact: suffix for an exact text
+    comparison where the default collation is not one (SQL Server's older
+    collations give an emoji no weight, so 'x' = 'x🎉' and CHARINDEX skips it).
     """
 
     def __init__(self, ph: str, substr: Callable[[str, str], str], left: Callable[[str, str], str],
                  instr: Callable[[str, str], str], lower: str, has_errors: str,
                  byte_ranges: bool = False, collate: str = "", nulls_high: bool = False,
-                 ilike: str | None = None, brackets: bool = False) -> None:
+                 ilike: str | None = None, brackets: bool = False, utf16: bool = False,
+                 exact: str = "") -> None:
         self.ph, self.substr, self.left, self.instr = ph, substr, left, instr
         self.lower, self.has_errors, self.byte_ranges = lower, has_errors, byte_ranges
         self.collate, self.nulls_high = collate, nulls_high
         # name search: the case-insensitive LIKE operator, when the server has a better one than
         # LOWER(col) LIKE LOWER(?); brackets: `[` is a LIKE wildcard there and gets escaped
         self.ilike, self.brackets = ilike, brackets
+        self.utf16 = utf16      # positions count UTF-16 units: an emoji is two (SQL Server's default collations)
+        self.exact = exact
+
+    def length(self, text: str) -> int:
+        """len(text) as this server counts it, for the positions of substr and instr."""
+        return len(text.encode("utf-16-le", "surrogatepass")) // 2 if self.utf16 else len(text)
 
     def name_like(self, column: str) -> str:
         """SQL for `column` matching a LIKE pattern parameter, case-insensitively, escape `!`."""
@@ -286,10 +295,11 @@ POSTGRES = Dialect("%s", lambda e, p: f"substr({e}, {p})", lambda e, n: f"substr
 MYSQL = Dialect("%s", lambda e, p: f"SUBSTRING({e}, {p})", lambda e, n: f"SUBSTRING({e}, 1, {n})",
                 lambda e, n: f"LOCATE({n}, {e})",
                 "LOWER", "JSON_CONTAINS_PATH(document, 'one', '$.errors')", collate=" COLLATE utf8mb4_bin")
+_BIN2 = " COLLATE Latin1_General_BIN2"     # code points (non-SC: positions in UTF-16 units), case-sensitive
 MSSQL = Dialect("?", lambda e, p: f"SUBSTRING({e}, {p}, 4000)", lambda e, n: f"SUBSTRING({e}, 1, {n})",
-                lambda e, n: f"CHARINDEX({n}, {e})",
-                "LOWER", "JSON_QUERY(document, '$.errors') IS NOT NULL", collate=" COLLATE Latin1_General_BIN2",
-                brackets=True)
+                lambda e, n: f"CHARINDEX({n}, {e}{_BIN2})",
+                "LOWER", "JSON_QUERY(document, '$.errors') IS NOT NULL", collate=_BIN2,
+                brackets=True, utf16=True, exact=_BIN2)
 
 
 def sql_where(q: Query, d: Dialect, root_id_value: str | None,
@@ -310,7 +320,7 @@ def sql_where(q: Query, d: Dialect, root_id_value: str | None,
         so '_' and '%' in names need no escaping."""
         if d.byte_ranges:  # lets the (root_id, rel_path) index find the subtree
             add(f"rel_path >= {ph} AND rel_path < {ph}", prefix + "/", prefix + "0")
-        add(f"{d.substr('rel_path', ph)} <> ''", len(prefix) + 2)  # something after the slash
+        add(f"{d.substr('rel_path', ph)} <> ''", d.length(prefix) + 2)  # something after the slash
         add(f"{d.instr('rel_path', ph)} = 1", prefix + "/")
 
     def no_slash_after(start: int) -> None:
@@ -345,14 +355,14 @@ def sql_where(q: Query, d: Dialect, root_id_value: str | None,
         else:
             under(key)
             if len(key.split("/")) < depth:  # a shallow key holds only direct children
-                no_slash_after(len(key) + 2)
+                no_slash_after(d.length(key) + 2)
     if "parent" in q:
         if q["parent"] == "":
             add("rel_path <> ''")
             no_slash_after(1)
         else:
             under(q["parent"])
-            no_slash_after(len(q["parent"]) + 2)
+            no_slash_after(d.length(q["parent"]) + 2)
     if "q" in q:
         add(f"{d.instr(d.lower + '(rel_path)', d.lower + '(' + ph + ')')} > 0", q["q"])
     _search_where(q, d, add, name_lc)
@@ -385,7 +395,7 @@ def _search_where(q: Query, d: Dialect, add: Callable[..., None], name_lc: bool 
         if d.byte_ranges:
             add(f"(rel_path = {ph} OR (rel_path >= {ph} AND rel_path < {ph}))", p, p + "/", p + "0")
         else:
-            add(f"(rel_path = {ph} OR {d.instr('rel_path', ph)} = 1)", p, p + "/")
+            add(f"(rel_path{d.exact} = {ph} OR {d.instr('rel_path', ph)} = 1)", p, p + "/")
 
 
 def sql_facets(q: Query, by: str, d: Dialect, name_lc: bool = False) -> tuple[str, list[Any]]:
@@ -398,7 +408,7 @@ def sql_facets(q: Query, by: str, d: Dialect, name_lc: bool = False) -> tuple[st
     elif by == "root":
         key = "MAX(root)"
     else:
-        rest = d.substr("rel_path", str(len(q["path"]) + 2 if q.get("path") else 1))
+        rest = d.substr("rel_path", str(d.length(q["path"]) + 2 if q.get("path") else 1))
         cut = d.instr(rest, "'/'")
         key = (f"(CASE WHEN {cut} > 0 THEN {d.left(rest, f'{cut} - 1')} "
                f"WHEN kind IN ('dir', 'rollup') THEN {rest} ELSE '' END){d.collate}")
@@ -416,7 +426,7 @@ def sql_subtree(parent: str, d: Dialect, root_id_value: str) -> tuple[str, list[
     if parent:  # a dir key as deep as parent itself covers everything beneath it
         q["dir"], q["depth"] = parent, len(parent.split("/"))
     where, params = sql_where(q, d, root_id_value)
-    rest = d.substr("rel_path", str(len(parent) + 2 if parent else 1))
+    rest = d.substr("rel_path", str(d.length(parent) + 2 if parent else 1))
     cut = d.instr(rest, "'/'")
     # guarded so no server sees a negative length, whatever order it evaluates in
     name = d.left(rest, f"CASE WHEN {cut} > 0 THEN {cut} - 1 ELSE 0 END")
@@ -439,6 +449,11 @@ def sql_sizes(prefix: str, d: Dialect, root_id_value: str) -> tuple[str, list[An
 TEXT_SORTS = ("name", "rel_path", "kind", "suffix")
 
 
+def many_roots(q: Query) -> bool:
+    """Whether the rows may come from several roots, where rel_path alone does not order them."""
+    return "root" not in q and len(q.get("roots", ("", ""))) > 1
+
+
 def sql_order(q: Query, d: Dialect = SQLITE) -> str:
     """ORDER BY body (column names are from SORTS, never from the request)."""
     col = q["sort"] if q["sort"] in SORTS else "size"
@@ -448,6 +463,8 @@ def sql_order(q: Query, d: Dialect = SQLITE) -> str:
     parts = [f"{col}{collate} {direction}{nulls}"]
     if col != "rel_path":  # SQL Server rejects a column listed twice
         parts.append(f"rel_path{d.collate} ASC")
+    if many_roots(q):      # the same path in two roots: a fixed order, or pages repeat and skip rows
+        parts.append("root_id ASC")
     if "parent" in q:
         parts.insert(0, "CASE WHEN kind = 'dir' THEN 0 WHEN kind = 'rollup' THEN 1 ELSE 2 END")
     return ", ".join(parts)

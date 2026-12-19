@@ -34,6 +34,7 @@ Not covered by the script, update by hand when they change:
   startup line, section 8 "To X.Y.Z" notes), `docs/agent-protocol.md` (the `hello` example) and
   `docs/agent-server.md` (the `agents status` example). Old version numbers that say when a
   feature arrived ("new in 0.2.1", "an agent older than 0.2.1") stay as they are.
+- **`README.md`**: the release tag in the Install section's two `@vX.Y.Z` commands.
 - **`src/filecat/data/agent_expected.json`**: the allowlist and deny list hashes, not the version.
   Only when `agent/src/allowlist.rs` or the deny list changed: `cd agent && ./build.sh hashes`,
   copy the values in (CI's `expected_json_matches_this_build` fails until they match).

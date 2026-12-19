@@ -307,3 +307,19 @@ def test_the_export_cap_comes_from_config():
     assert server_cfg.load_server({}, {}).search_export_max_rows == 1_000_000
     with pytest.raises(Exception):
         server_cfg.load_server({"server": {"search_export_max_rows": 0}}, {})
+
+
+def test_an_export_that_fails_midway_says_so_in_the_file(v, monkeypatch):
+    monkeypatch.setattr("filecat.search_saved.EXPORT_CHUNK", 5)
+    real = SqliteBackend.search_names
+
+    def failing(self, q):
+        if q["offset"] == 5:
+            raise RuntimeError("connection lost")
+        return real(self, q)
+    monkeypatch.setattr(SqliteBackend, "search_names", failing)
+    status, raw, _ = export(v, "csv", q="*.pdf")
+    rows = csv_rows(raw)
+    assert status == 200 and len(rows) == 1 + 5 + 1 and "incomplete" in rows[-1][0]
+    lines = [json.loads(x) for x in export(v, "jsonl", q="*.pdf")[1].decode().splitlines()]
+    assert len(lines) == 6 and "incomplete" in lines[-1]["error"]

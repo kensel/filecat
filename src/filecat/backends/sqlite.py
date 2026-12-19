@@ -235,7 +235,6 @@ class SqliteBackend(Backend):
         self.conn.executescript(_SCHEMA)
         self._migrate()
         self.conn.commit()
-        self._names_ready = False
         # Pending upserts keyed by (root_id, rel_path); a later put of the same
         # key replaces the earlier one. get() reads from here first so a
         # get/put loop does not commit once per record.
@@ -269,12 +268,8 @@ class SqliteBackend(Backend):
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_name_lc ON files(name_lc)")
         self.conn.commit()
 
-    def _name_lc_ready(self) -> bool:
-        """True once every row has a name_lc (cached: a put always fills it)."""
-        if not self._names_ready:
-            self._names_ready = self.conn.execute(
-                "SELECT 1 FROM files WHERE name_lc IS NULL LIMIT 1").fetchone() is None
-        return self._names_ready
+    def _names_unfilled(self) -> bool:
+        return self.conn.execute("SELECT 1 FROM files WHERE name_lc IS NULL LIMIT 1").fetchone() is not None
 
     def reindex_names(self, progress: Callable[[int], None] | None = None, batch: int = 5000,
                       say: Callable[[str], None] | None = None) -> int:
@@ -295,7 +290,7 @@ class SqliteBackend(Backend):
                 done += len(todo)
             if progress:
                 progress(done)
-        self._names_ready = True
+        self._names_checked = None
         self._name_indexes(say)
         return done
 

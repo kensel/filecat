@@ -1723,22 +1723,25 @@ const SEARCH_FIELDS = ["q", "root", "host", "ext", "min_size", "max_size", "afte
 // The break-down of all the matches by extension / root / folder (GET /api/search/facets), loaded
 // after the results; a click narrows the search.
 let facetBy = "ext";
-function facetPanel(p, box) {
+const dropTerm = (q, key) => (q || "").replace(new RegExp(`(^|\\s)${key}:(?:"[^"]*"|\\S+)`, "gi"), " ").trim();
+// path: the folder the server searched below, from the folder box or a path: in the text
+function facetPanel(p, box, path) {
   const hasRoot = !!p.root;
   if (facetBy === "folder" && !hasRoot) facetBy = "ext";
   const to = extra => { const n = {...p, ...extra}; delete n.offset; for (const k of Object.keys(n)) if (n[k] === "") delete n[k]; go("search", n); };
   const crumbs = () => {
-    if (!p.path) return null;
-    const segs = p.path.split("/").filter(Boolean);
-    const out = [h("a", {href: route("search", {...p, path: ""}), title: "the whole root"}, "(top)")];
+    if (!path) return null;
+    const segs = path.split("/").filter(Boolean);
+    const up = to => route("search", {...p, q: dropTerm(p.q, "path") || null, path: to || null, offset: null});
+    const out = [h("a", {href: up(""), title: "the whole root"}, "(top)")];
     segs.forEach((s, i) => out.push(h("span", {class: "sep"}, "/"), i === segs.length - 1 ? h("span", {}, s)
-      : h("a", {href: route("search", {...p, path: segs.slice(0, i + 1).join("/")})}, s)));
+      : h("a", {href: up(segs.slice(0, i + 1).join("/"))}, s)));
     return h("div", {class: "crumbs"}, "In ", out);
   };
   const label = (by, k) => k !== "" ? k : by === "folder" ? "(files here)" : "(none)";
   const body = h("div", {class: "facet-body"});
   const tab = (by, text) => h("button", {class: facetBy === by ? "on" : "", disabled: by === "folder" && !hasRoot,
-    title: by === "folder" && !hasRoot ? "Choose a root first (the root box above)." : "", onclick: () => { facetBy = by; facetPanel(p, box); }}, text);
+    title: by === "folder" && !hasRoot ? "Choose a root first (the root box above)." : "", onclick: () => { facetBy = by; facetPanel(p, box, path); }}, text);
   fill(box, h("h2", {}, "Break down", h("small", {}, "all matches, not only this page")),
     h("div", {class: "toolbar"}, h("span", {class: "seg"}, tab("ext", "Extension"), tab("root", "Root"), tab("folder", "Folder")),
       hasRoot ? null : h("span", {class: "note"}, "Choose a root to break down by folder.")),
@@ -1752,9 +1755,9 @@ function facetPanel(p, box) {
     if (d.error) return fill(body, h("div", {class: "muted"}, d.error));
     if (!d.total.count) return fill(body, h("div", {class: "muted"}, "Nothing to break down."));
     const click = b => {
-      if (by === "ext") return b.key === "" ? null : () => to({ext: b.key, q: (p.q || "").replace(/(^|\s)ext:(?:"[^"]*"|\S+)/gi, " ").trim()});
+      if (by === "ext") return b.key === "" ? null : () => to({ext: b.key, q: dropTerm(p.q, "ext")});
       if (by === "root") return () => to({root: b.key});
-      return b.key === "" ? null : () => to({path: (p.path ? p.path + "/" : "") + b.key});
+      return b.key === "" ? null : () => to({path: (path ? path + "/" : "") + b.key, q: dropTerm(p.q, "path")});
     };
     const row = b => {
       const act = click(b);
@@ -1870,7 +1873,7 @@ async function viewSearch(params) {
     h("thead", {}, h("tr", {}, sortTh("name", "name"), sortTh("rel_path", "folder"), h("th", {class: "hide-sm"}, "root"),
       sortTh("size", "size", true), sortTh("mtime_ns", "modified", true), sortTh("kind", "kind"))),
     h("tbody", {}, rows))) : null, pager);
-  if (r.rows.length) { breakdown.hidden = false; facetPanel(p, breakdown); }   // after the results, in its own request
+  if (r.rows.length) { breakdown.hidden = false; facetPanel(p, breakdown, (r.query || {}).path || ""); }   // after the results, in its own request
 }
 
 // --- shell -----------------------------------------------------------

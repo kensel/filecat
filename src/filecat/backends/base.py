@@ -5,6 +5,7 @@ The rest are what scan, summary, programs, import and enrich need.
 """
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Iterator
@@ -33,8 +34,12 @@ def dropped_now(at: datetime | None = None) -> str:
     return (at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+NAMES_READY_SECONDS = 5.0      # how long "every record has a name_lc" is believed (Backend._name_lc_ready)
+
+
 class Backend(ABC):
     name: str = "base"
+    _names_checked: float | None = None     # when every record was last seen to have a name_lc
 
     # --- documents -----------------------------------------------------
     @abstractmethod
@@ -122,6 +127,18 @@ class Backend(ABC):
         run again. Afterwards it builds the name indexes connect left out on a large catalog,
         calling say(text) before each build. Backends without the column have nothing to do."""
         return 0
+
+    def _names_unfilled(self) -> bool:
+        """Whether some record has no name_lc (backends with the column)."""
+        raise NotImplementedError
+
+    def _name_lc_ready(self) -> bool:
+        """True when every record has a name_lc, so name searches can use it. Believed for
+        NAMES_READY_SECONDS only: an older filecat may store records without one at any time, and
+        a search on name_lc would miss them."""
+        if self._names_checked is None or time.monotonic() - self._names_checked >= NAMES_READY_SECONDS:
+            self._names_checked = None if self._names_unfilled() else time.monotonic()
+        return self._names_checked is not None
 
     def search_names(self, q: dict[str, Any]) -> dict[str, Any]:
         """File-name search for the viewer: records whose *name* matches (filecat.search).

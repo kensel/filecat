@@ -305,7 +305,6 @@ class MssqlBackend(Backend):
                     "WHERE object_id = OBJECT_ID('files') AND index_id IN (0, 1)")
         n = int(cur.fetchone()[0])
         self.conn.commit()
-        self._names_ready = False
         if n <= INDEX_AT_CONNECT_MAX_ROWS:
             self._name_indexes()
         elif not self._has_name_index():
@@ -328,14 +327,12 @@ class MssqlBackend(Backend):
             cur.execute("CREATE INDEX idx_files_name_lc ON files(name_lc)")
         self.conn.commit()
 
-    def _name_lc_ready(self) -> bool:
-        """True once every row has a name_lc (cached: a put always fills it)."""
-        if not self._names_ready:
-            cur = self.conn.cursor()
-            cur.execute("SELECT TOP 1 1 FROM files WHERE name_lc IS NULL")
-            self._names_ready = cur.fetchone() is None
-            self.conn.commit()
-        return self._names_ready
+    def _names_unfilled(self) -> bool:
+        cur = self.conn.cursor()
+        cur.execute("SELECT TOP 1 1 FROM files WHERE name_lc IS NULL")
+        found = cur.fetchone() is not None
+        self.conn.commit()
+        return found
 
     def reindex_names(self, progress: Callable[[int], None] | None = None, batch: int = 5000,
                       say: Callable[[str], None] | None = None) -> int:
@@ -357,7 +354,7 @@ class MssqlBackend(Backend):
             done += len(todo)
             if progress:
                 progress(done)
-        self._names_ready = True
+        self._names_checked = None
         self._name_indexes(say)
         return done
 
